@@ -78,7 +78,7 @@ async function persistConfig() {
 async function load() {
   try {
     const savedLog = JSON.parse(localStorage.getItem(activityKey) || '[]');
-    if (Array.isArray(savedLog)) activityEntries = savedLog.filter(entry => !/WhatsApp Web console: The resource .* was preloaded using link preload/i.test(String(entry?.message || ''))).slice(-5000);
+    if (Array.isArray(savedLog)) activityEntries = savedLog.filter(entry => !String(entry?.message || '').toLocaleLowerCase().includes('was preloaded using link preload')).slice(-5000);
   } catch { activityEntries = []; }
   renderActivity();
   config = await window.desktop.load();
