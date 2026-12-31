@@ -46,6 +46,8 @@ function createWindow() {
 function ensureWhatsApp() {
   if (whatsappWindow && !whatsappWindow.isDestroyed()) { whatsappWindow.show(); whatsappWindow.focus(); return whatsappWindow; }
   whatsappWindow = new BrowserWindow({ width: 1250, height: 850, title: 'WhatsApp Web', webPreferences: { partition: 'persist:whatsapp-web', contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  const chromeVersion = process.versions.chrome;
+  whatsappWindow.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`);
   whatsappWindow.loadURL('https://web.whatsapp.com/');
   whatsappWindow.on('closed', () => { whatsappWindow = null; if (monitorTimer) { clearInterval(monitorTimer); monitorTimer = null; emit('اتقفل واتساب؛ الرصد متوقف.'); } });
   return whatsappWindow;
