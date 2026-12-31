@@ -1,6 +1,6 @@
 {
   "name": "ai-reply-desktop",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Desktop WhatsApp Web AI reply assistant",
   "main": "main.cjs",
   "scripts": { "start": "electron .", "pack": "electron-builder --dir --publish never", "dist": "electron-builder --publish never" },

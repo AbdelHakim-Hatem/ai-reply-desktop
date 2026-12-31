@@ -3,6 +3,22 @@ let config = {};
 let knownChats = [];
 let monitorActive = false;
 function setStatus(id, text) { $(id).textContent = text || ''; }
+function setTab(name) {
+  document.querySelectorAll('.tab').forEach(button => {
+    const active = button.dataset.tab === name;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('.tab-panel').forEach(panel => { panel.hidden = panel.id !== `tab-${name}`; });
+  try { localStorage.setItem('activeTab', name); } catch {}
+}
+document.querySelectorAll('.tab').forEach(button => button.addEventListener('click', () => setTab(button.dataset.tab)));
+try { setTab(localStorage.getItem('activeTab') || 'reply'); } catch { setTab('reply'); }
+function updateSendModeLabel() {
+  const automatic = $('autoSend').checked;
+  $('sendModeText').textContent = automatic ? 'مفتوح: يكتب الرد ثم يضغط إرسال تلقائيًا.' : 'مقفول: يكتب الرد في واتساب كمسودة للمراجعة.';
+  $('writeDraft').textContent = automatic ? 'اكتب وأرسل في واتساب' : 'اكتب كمسودة في واتساب';
+}
 function renderModels(providerId, preferred) {
   const provider = config.providers[providerId];
   const select = $('model'); select.replaceChildren();
@@ -24,6 +40,7 @@ async function load() {
   for (const id of ['phone', 'knowledge', 'persona', 'blocked']) $(id).value = config[id] || '';
   $('apiKey').value = config.apiKey || '';
   $('autoSend').checked = config.autoSend === true;
+  updateSendModeLabel();
   $('provider').replaceChildren();
   for (const [id, provider] of Object.entries(config.providers)) { const option = document.createElement('option'); option.value = id; option.textContent = provider.name; $('provider').append(option); }
   $('provider').value = config.provider || 'groq'; renderModels($('provider').value, config.model);
@@ -59,7 +76,7 @@ $('personaFiles').addEventListener('change', () => addFiles('personaFiles', 'per
 $('generate').addEventListener('click', async () => {
   const message = $('message').value.trim(); if (!message) return setStatus('draftStatus', 'اكتب نص الرسالة الأول.');
   $('generate').disabled = true; setStatus('draftStatus', 'جاري تجهيز المسودة…');
-  try { const result = await window.desktop.makeDraft({ message, context: $('context').value, groupName: $('groupName').value }); $('reply').value = result.reply; setStatus('draftStatus', 'المسودة جاهزة. راجعها قبل كتابتها في واتساب.'); }
+  try { const result = await window.desktop.makeDraft({ message, context: $('context').value, groupName: $('groupName').value, sender: $('sender').value }); $('reply').value = result.reply; setStatus('draftStatus', 'المسودة جاهزة. راجعها قبل كتابتها في واتساب.'); }
   catch (error) { setStatus('draftStatus', `تعذر تجهيز الرد: ${error.message}`); }
   finally { $('generate').disabled = false; }
 });
@@ -69,7 +86,11 @@ $('writeDraft').addEventListener('click', async () => {
   catch (error) { setStatus('draftStatus', error.message); }
 });
 $('copyReply').addEventListener('click', async () => { await navigator.clipboard.writeText($('reply').value); setStatus('draftStatus', 'اتنسخ الرد.'); });
-$('autoSend').addEventListener('change', async () => { config.autoSend = $('autoSend').checked; await window.desktop.save(config); });
+$('autoSend').addEventListener('change', async () => {
+  config.autoSend = $('autoSend').checked;
+  updateSendModeLabel();
+  await window.desktop.save(config);
+});
 $('toggleMonitor').addEventListener('click', async () => {
   try { const result = await window.desktop.monitor(!monitorActive); monitorActive = result.active; $('toggleMonitor').textContent = monitorActive ? 'أوقف الرصد' : 'ابدأ رصد المجموعات'; setStatus('monitorStatus', monitorActive ? 'الرصد شغال. اترك واتساب مفتوحًا.' : 'الرصد متوقف.'); }
   catch (error) { setStatus('monitorStatus', error.message); }
