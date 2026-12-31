@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('desktop', {
   save: config => ipcRenderer.invoke('config:save', config),
   openWhatsApp: () => ipcRenderer.invoke('whatsapp:open'),
   scanGroups: () => ipcRenderer.invoke('whatsapp:scan'),
+  detectIdentity: () => ipcRenderer.invoke('whatsapp:identity'),
+  testApi: config => ipcRenderer.invoke('ai:test', config),
   monitor: enabled => ipcRenderer.invoke('monitor:set', enabled),
   monitorStatus: () => ipcRenderer.invoke('monitor:status'),
   onMonitor: callback => ipcRenderer.on('monitor:status', (_event, message) => callback(message))

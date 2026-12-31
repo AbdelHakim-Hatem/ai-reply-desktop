@@ -79,26 +79,77 @@ async function generateReply(config, message, context, groupName = '') {
   return reply;
 }
 
+async function testApi(config) {
+  const provider = providers[config.provider];
+  if (!provider) throw new Error('اختار مزودًا صالحًا.');
+  if (!String(config.apiKey || '').trim()) throw new Error('أدخل مفتاح API الأول.');
+  const model = config.model || provider.defaultModel;
+  let response, data;
+  const signal = AbortSignal.timeout(20000);
+  if (config.provider === 'anthropic') {
+    response = await fetch(provider.endpoint, { method: 'POST', signal, headers: { 'x-api-key': config.apiKey.trim(), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: 8, system: 'Reply with OK only.', messages: [{ role: 'user', content: 'Connection test.' }] }) });
+    data = await response.json();
+  } else {
+    const payload = { model, messages: [{ role: 'user', content: 'Reply with OK only. Connection test.' }] };
+    if (/^(o1|o3|o4|gpt-5)/i.test(model)) payload.max_completion_tokens = 8;
+    else payload.max_tokens = 8;
+    response = await fetch(provider.endpoint, { method: 'POST', signal, headers: { authorization: `Bearer ${config.apiKey.trim()}`, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    data = await response.json();
+  }
+  if (!response.ok) throw new Error(data?.error?.message || `HTTP ${response.status}`);
+  return { ok: true, message: `الاتصال ناجح — ${provider.name} قبل المفتاح والموديل ${model}.` };
+}
+
+async function detectIdentity() {
+  return waJS(`(()=>{
+    const candidates=[];
+    try { const s=window.Store; if(s) for(const v of [s.Me,s.Conn?.me,s.User?.getMaybeMeUser?.(),s.User?.getMeUser?.()]) if(v)candidates.push(v); } catch {}
+    const out={name:'',username:'',phone:'',wid:''};
+    for(const value of candidates){
+      let x=value; try { if(typeof x.serialize==='function')x=x.serialize(); else if(typeof x.toJSON==='function')x=x.toJSON(); } catch {}
+      let id=x?.id; try { if(typeof id?.toJSON==='function')id=id.toJSON(); } catch {}
+      const wid=String(x?._serialized||id?._serialized||(id?.user&&id?.server?id.user+'@'+id.server:'')||x?.wid?._serialized||'');
+      const digits=wid.match(/(?:^|[^0-9])(\\d{8,16})@s\\.whatsapp\\.net/i)?.[1]||String(x?.phone||x?.number||'').replace(/\\D/g,'');
+      if(wid)out.wid=wid; if(digits)out.phone='+'+digits;
+      out.name=String(x?.pushname||x?.name||x?.formattedName||x?.shortName||'').trim();
+      out.username=String(x?.username||x?.handle||'').replace(/^@/,'').trim();
+      if(out.phone||out.name||out.username)break;
+    }
+    return out;
+  })()`);
+}
+
 async function typeReply(text, sendAfter = false) {
   const encoded = JSON.stringify(text);
   const result = await waJS(`(async()=>{const text=${encoded};const c=document.querySelector('footer [contenteditable="true"][role="textbox"],footer [contenteditable="true"][data-tab]');if(!c)return {ok:false,error:'افتح المحادثة المطلوبة في واتساب أولًا.'};if(c.innerText.trim())return {ok:false,error:'خانة الكتابة فيها نص؛ امسحه أو أرسله قبل المتابعة.'};c.focus();const wait=ms=>new Promise(r=>setTimeout(r,ms));for(const ch of [...text]){document.execCommand('insertText',false,ch);c.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:ch}));await wait(25+Math.random()*65+(/[.!؟?،,؛;\\n]/.test(ch)?120+Math.random()*220:0));}if(!${sendAfter})return {ok:true,sent:false};const f=c.closest('footer');const icon=f?.querySelector('[data-icon="send"]');const b=icon?.closest('button')||f?.querySelector('button[aria-label*="Send" i],button[aria-label*="إرسال"]');if(!b)return {ok:false,error:'النص مكتوب كمسودة لكن زر الإرسال مش ظاهر.'};await wait(300);b.click();return {ok:true,sent:true};})()`);
   return result;
 }
 async function scanGroups() {
-  return waJS(`(()=>{const rows=[...document.querySelectorAll('[role="listitem"],[data-testid="cell-frame-container"]')];const seen=new Set();return rows.filter(row=>row.getClientRects().length).map(row=>{const name=(row.querySelector('span[title],[title]')?.getAttribute('title')||row.getAttribute('aria-label')?.split(',')[0]||'').trim();const text=row.innerText||'';return {name,preview:text,groupHint:/group|مجموعة|أعضاء|members/i.test(text)};}).filter(x=>x.name&&!seen.has(x.name)&&seen.add(x.name));})()`);
+  return waJS(`(()=>{const rows=[...document.querySelectorAll('[role="listitem"],[data-testid="cell-frame-container"]')];const seen=new Set();return rows.filter(row=>row.getClientRects().length).map(row=>{const name=(row.querySelector('span[title],[title]')?.getAttribute('title')||row.getAttribute('aria-label')?.split(',')[0]||'').trim();const text=row.innerText||'';const mentionBadge=!!row.querySelector('[data-icon*="mention" i],[data-testid*="mention" i],[aria-label*="mention" i],[title*="mention" i]');return {name,preview:text,mentionHint:mentionBadge||/@/.test(text),groupHint:/group|مجموعة|أعضاء|members/i.test(text)};}).filter(x=>x.name&&!seen.has(x.name)&&seen.add(x.name));})()`);
+}
+function isOwnMention(item, config) {
+  const phone = normalizeDigits(config.phone);
+  const ownName = String(config.selfName || '').replace(/^@/, '').trim().toLocaleLowerCase();
+  const ownUsername = String(config.selfUsername || '').replace(/^@/, '').trim().toLocaleLowerCase();
+  const ownWid = String(config.selfWid || '').toLocaleLowerCase();
+  return !!((phone && item.mentions.some(m => normalizeDigits(m.raw).includes(phone))) ||
+    (ownWid && item.mentions.some(m => m.raw.toLocaleLowerCase().includes(ownWid))) ||
+    (ownName && item.mentions.some(m => m.text.replace(/^@/, '').trim().toLocaleLowerCase() === ownName)) ||
+    (ownUsername && item.mentions.some(m => m.text.replace(/^@/, '').trim().toLocaleLowerCase() === ownUsername)));
 }
 async function processMention(name, config) {
   const safeName = JSON.stringify(name);
   await waJS(`(()=>{const rows=[...document.querySelectorAll('[role="listitem"],[data-testid="cell-frame-container"]')];const row=rows.find(r=>(r.querySelector('span[title],[title]')?.getAttribute('title')||r.getAttribute('aria-label')?.split(',')[0]||'').trim()===${safeName});if(row)row.click();})()`);
   await wait(850);
-  const item = await waJS(`(()=>{const all=[...document.querySelectorAll('.message-in')];const node=all.at(-1);if(!node)return null;const text=node.querySelector('.selectable-text')?.innerText?.trim()||node.innerText?.trim()||'';const raw=node.getAttribute('data-pre-plain-text')||node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text')||'';const sender=raw.match(/\\]\\s*([^:]+):/)?.[1]?.trim()||'';const context=[...document.querySelectorAll('.message-in,.message-out')].slice(-8).map(n=>(n.classList.contains('message-out')?'أنا':'عضو')+': '+(n.querySelector('.selectable-text')?.innerText?.trim()||n.innerText?.trim()||'')).join('\\n');return {text,sender,context};})()`);
+  const item = await waJS(`(()=>{const all=[...document.querySelectorAll('.message-in')];const node=all.at(-1);if(!node)return null;const text=node.querySelector('.selectable-text')?.innerText?.trim()||node.innerText?.trim()||'';const raw=node.getAttribute('data-pre-plain-text')||node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text')||'';const sender=raw.match(/\\]\\s*([^:]+):/)?.[1]?.trim()||'';const els=[...node.querySelectorAll('[data-mention-id],[data-testid*="mention" i],[aria-label*="mention" i],a[href*="@s.whatsapp.net"],span[title]')];const mentions=els.map(el=>{const attrs=[...el.attributes];const values=attrs.map(a=>a.value).join(' ');const marked=el.hasAttribute('data-mention-id')||attrs.some(a=>/mention|jid/i.test(a.name))||/\\d{8,16}@s\\.whatsapp\\.net/i.test(values)||el.innerText?.trim().startsWith('@');return {text:(el.innerText||el.textContent||el.getAttribute('title')||'').trim(),raw:values,marked};}).filter(m=>m.marked);const inline=[...text.matchAll(/@([+\\d][\\d\\s().-]{7,20})/g)].map(m=>({text:'@'+m[1].trim(),raw:m[1],marked:true}));const context=[...document.querySelectorAll('.message-in,.message-out')].slice(-8).map(n=>(n.classList.contains('message-out')?'أنا':'عضو')+': '+(n.querySelector('.selectable-text')?.innerText?.trim()||n.innerText?.trim()||'')).join('\\n');return {text,sender,context,mentions:[...mentions,...inline]};})()`);
   if (!item) return;
-  if (!normalizeDigits(item.text).includes(normalizeDigits(config.phone))) return;
+  if (!isOwnMention(item, config)) { emit(`اتخطت رسالة في ${name}: المنشن مش ظاهر إنه موجه لحسابك.`); return; }
   const blocked = String(config.blocked || '').split(/\r?\n/).map(v => v.trim()).filter(Boolean);
   if (blocked.some(v => normalizeDigits(v) ? normalizeDigits(item.sender).includes(normalizeDigits(v)) : item.sender.toLowerCase().includes(v.toLowerCase())) || (blocked.length && !item.sender)) { emit(`تخطيت رسالة في ${name} حسب قائمة المنع.`); return; }
   emit(`وصل منشن في ${name}؛ بجهّز الرد…`);
   const reply = await generateReply(config, item.text, item.context, name);
   const result = await typeReply(reply, config.autoSend === true);
+  if (!result.ok) { emit(`تعذرت كتابة الرد في ${name}: ${result.error || 'سبب غير معروف'}`); return; }
   emit(result.sent ? `اترسل الرد في ${name}.` : `اتكتب رد كمسودة في ${name}.`);
 }
 async function monitorTick() {
@@ -106,13 +157,14 @@ async function monitorTick() {
   monitorBusy = true;
   try {
     const config = await readConfig();
-    if (!config.selectedGroups?.length || !normalizeDigits(config.phone)) return;
+    if (!config.selectedGroups?.length || (!normalizeDigits(config.phone) && !String(config.selfName || '').trim() && !String(config.selfUsername || '').trim() && !String(config.selfWid || '').trim())) return;
     const chats = await scanGroups();
     for (const chat of chats) {
       if (!config.selectedGroups.includes(chat.name)) continue;
       const old = lastPreviews.get(chat.name);
       lastPreviews.set(chat.name, chat.preview);
-      if (old !== undefined && old !== chat.preview && normalizeDigits(chat.preview).includes(normalizeDigits(config.phone))) {
+      const ownPhoneInPreview = normalizeDigits(config.phone) && normalizeDigits(chat.preview).includes(normalizeDigits(config.phone));
+      if ((old === undefined || old !== chat.preview) && (chat.mentionHint || ownPhoneInPreview)) {
         await processMention(chat.name, config);
         break;
       }
@@ -125,16 +177,24 @@ ipcMain.handle('config:load', async () => { const config = await readConfig(); i
 ipcMain.handle('config:save', (_event, config) => saveConfig(config));
 ipcMain.handle('whatsapp:open', () => { ensureWhatsApp(); return { ok: true }; });
 ipcMain.handle('whatsapp:scan', async () => scanGroups());
+ipcMain.handle('whatsapp:identity', () => detectIdentity());
+ipcMain.handle('ai:test', (_event, config) => testApi(config));
 ipcMain.handle('monitor:status', () => ({ active: !!monitorTimer }));
 ipcMain.handle('monitor:set', async (_event, enabled) => {
   if (!enabled) { if (monitorTimer) clearInterval(monitorTimer); monitorTimer = null; return { active: false }; }
   const config = await readConfig();
   if (!whatsappWindow || whatsappWindow.isDestroyed()) throw new Error('افتح WhatsApp Web وسجّل الدخول الأول.');
   if (!config.selectedGroups?.length) throw new Error('اعمل جرد للمجموعات وحدد المجموعات المسموح بها.');
-  if (!normalizeDigits(config.phone)) throw new Error('أدخل رقمك من إعدادات البرنامج.');
-  lastPreviews = new Map((await scanGroups()).map(chat => [chat.name, chat.preview]));
+  if (!normalizeDigits(config.phone) && !String(config.selfName || '').trim() && !String(config.selfUsername || '').trim() && !String(config.selfWid || '').trim()) {
+    const identity = await detectIdentity();
+    config = { ...config, phone: identity.phone || '', selfName: identity.name || '', selfUsername: identity.username || '', selfWid: identity.wid || '' };
+    if (!config.phone && !config.selfName && !config.selfUsername && !config.selfWid) throw new Error('واتساب لم يكشف هوية الحساب تلقائيًا. استخدم زر «التقاط هويتي من واتساب» أو أدخل رقمك واسمك.');
+    await saveConfig(config);
+  }
+  lastPreviews = new Map();
   if (monitorTimer) clearInterval(monitorTimer);
   monitorTimer = setInterval(() => { void monitorTick(); }, 1800);
+  void monitorTick();
   return { active: true };
 });
 

@@ -54,6 +54,7 @@ function collectConfig() {
     model: $('model').value,
     apiKey: $('apiKey').value.trim(),
     phone: $('phone').value.trim(),
+    selfName: $('selfName').value.trim(),
     knowledge: $('knowledge').value.trim(),
     persona: $('persona').value.trim(),
     blocked: $('blocked').value,
@@ -66,7 +67,7 @@ async function persistConfig() {
 }
 async function load() {
   config = await window.desktop.load();
-  for (const id of ['phone', 'knowledge', 'persona', 'blocked']) $(id).value = config[id] || '';
+  for (const id of ['phone', 'selfName', 'knowledge', 'persona', 'blocked']) $(id).value = config[id] || '';
   $('apiKey').value = config.apiKey || '';
   $('autoSend').checked = config.autoSend === true;
   updateSendModeLabel();
@@ -98,6 +99,25 @@ $('save').addEventListener('click', async () => {
     const result = await persistConfig();
     setStatus('saveStatus', result.encrypted ? 'اتحفظت الإعدادات ومفتاح API مشفر محليًا.' : 'اتحفظت الإعدادات. المفتاح سيتطلب إدخاله عند تشغيل البرنامج مرة أخرى.');
   } catch (error) { setStatus('saveStatus', `تعذر الحفظ: ${error.message}`); }
+});
+$('detectIdentity').addEventListener('click', async () => {
+  try {
+    const identity = await window.desktop.detectIdentity();
+    if (identity.phone) $('phone').value = identity.phone;
+    if (identity.name) $('selfName').value = identity.name;
+    if (identity.wid) config.selfWid = identity.wid;
+    if (identity.username) config.selfUsername = identity.username;
+    if (!identity.phone && !identity.name && !identity.wid && !identity.username) throw new Error('واتساب لم يعرض هوية الحساب. افتح ملفك الشخصي في واتساب أو أدخل الاسم والرقم يدويًا.');
+    setStatus('saveStatus', `تم التقاط ${[identity.name, identity.phone, identity.username && `@${identity.username}`].filter(Boolean).join(' · ')}. اضغط حفظ الإعدادات.`);
+  } catch (error) { setStatus('saveStatus', error.message); }
+});
+$('testApi').addEventListener('click', async event => {
+  const button = event.currentTarget; button.disabled = true; setStatus('saveStatus', 'جارٍ اختبار الاتصال بالمزود…');
+  try {
+    const result = await window.desktop.testApi({ provider: $('provider').value, model: $('model').value, apiKey: $('apiKey').value.trim() });
+    setStatus('saveStatus', result.message);
+  } catch (error) { setStatus('saveStatus', `فشل الاختبار: ${error.message}`); }
+  finally { button.disabled = false; }
 });
 
 async function addFiles(inputId, targetId, statusId) {

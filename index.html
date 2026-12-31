@@ -59,10 +59,13 @@
       <p class="field-help">الموديل لازم يكون متاحًا لمفتاح API بتاعك.</p>
       <label>مفتاح API<input id="apiKey" type="password" autocomplete="new-password" placeholder="مفتاح المزود المختار"></label>
       <p class="field-help">يُحفظ مشفرًا محليًا إذا كان تشفير النظام متاحًا؛ وإلا يُطلب ثانية عند تشغيل البرنامج.</p>
+      <label>اسمك أو اسم المستخدم في واتساب<input id="selfName" placeholder="الاسم الظاهر أو @username" autocomplete="off"></label>
+      <div class="button-row"><button id="detectIdentity" class="button button-outline">التقاط هويتي من واتساب</button></div>
+      <p class="field-help">يلتقط الاسم والرقم إن أتاحتهما جلسة واتساب. لا يرد البرنامج إلا إذا طابقت هوية المنشن حسابك.</p>
       <label>رقمك بصيغة دولية<input id="phone" inputmode="tel" placeholder="مثال: +2010…"></label>
-      <p class="field-help">يستخدمه الرصد للتأكد أن الرسالة منشن لك.</p>
       <label>أشخاص ممنوع تجهيز رد لهم <span class="optional">اسم أو رقم في كل سطر</span><textarea id="blocked" rows="5" placeholder="اسم أو رقم لكل شخص"></textarea></label>
-      <button id="save" class="button button-primary">حفظ الإعدادات</button>
+      <div class="button-row settings-actions"><button id="save" class="button button-primary">حفظ الإعدادات</button><button id="testApi" class="button button-outline">اختبار مفتاح API</button></div>
+      <p class="field-help">الاختبار يرسل طلبًا قصيرًا للمزود للتحقق من المفتاح والموديل؛ لا يرسل رسائل واتساب.</p>
       <span id="saveStatus" class="status" role="status"></span>
     </section>
   </main>
