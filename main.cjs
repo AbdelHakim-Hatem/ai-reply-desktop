@@ -125,7 +125,19 @@ async function typeReply(text, sendAfter = false) {
   return result;
 }
 async function scanGroups() {
-  return waJS(`(()=>{const rows=[...document.querySelectorAll('[role="listitem"],[data-testid="cell-frame-container"]')];const seen=new Set();return rows.filter(row=>row.getClientRects().length).map(row=>{const name=(row.querySelector('span[title],[title]')?.getAttribute('title')||row.getAttribute('aria-label')?.split(',')[0]||'').trim();const text=row.innerText||'';const mentionBadge=!!row.querySelector('[data-icon*="mention" i],[data-testid*="mention" i],[aria-label*="mention" i],[title*="mention" i]');return {name,preview:text,mentionHint:mentionBadge||/@/.test(text),groupHint:/group|مجموعة|أعضاء|members/i.test(text)};}).filter(x=>x.name&&!seen.has(x.name)&&seen.add(x.name));})()`);
+  return waJS(`(()=>{
+    const selectors=['div[data-testid="chat-list"] div[data-testid="cell-frame-container"]','[data-testid="chat-list"] [data-testid*="list-item"]','div[aria-label="Chat list"] [role="row"]','div[id="side"] [data-testid*="list-item"]','[data-testid="cell-frame-container"]','[data-testid*="list-item"]','[role="listitem"]','[role="row"]'];
+    const rows=[...new Set(selectors.flatMap(selector=>[...document.querySelectorAll(selector)]))];
+    const seen=new Set();
+    return rows.filter(row=>row.getClientRects().length).map(row=>{
+      const titleNode=row.querySelector('span[title],[title]');
+      const label=(titleNode?.getAttribute('title')||row.getAttribute('aria-label')||row.querySelector('[dir="auto"]')?.textContent||'').trim();
+      const name=label.split(',')[0].trim();
+      const text=(row.innerText||row.textContent||'').trim();
+      const mentionHint=!!row.querySelector('[data-icon*="mention" i],[data-testid*="mention" i],[aria-label*="mention" i],[title*="mention" i]')||/@/.test(text);
+      return {name,preview:text,mentionHint,groupHint:/group|مجموعة|أعضاء|members/i.test(text)};
+    }).filter(x=>x.name&&!seen.has(x.name)&&seen.add(x.name));
+  })()`);
 }
 function isOwnMention(item, config) {
   const phone = normalizeDigits(config.phone);
@@ -139,7 +151,7 @@ function isOwnMention(item, config) {
 }
 async function processMention(name, config) {
   const safeName = JSON.stringify(name);
-  await waJS(`(()=>{const rows=[...document.querySelectorAll('[role="listitem"],[data-testid="cell-frame-container"]')];const row=rows.find(r=>(r.querySelector('span[title],[title]')?.getAttribute('title')||r.getAttribute('aria-label')?.split(',')[0]||'').trim()===${safeName});if(row)row.click();})()`);
+  await waJS(`(()=>{const selectors=['div[data-testid="chat-list"] div[data-testid="cell-frame-container"]','[data-testid="chat-list"] [data-testid*="list-item"]','div[aria-label="Chat list"] [role="row"]','div[id="side"] [data-testid*="list-item"]','[data-testid="cell-frame-container"]','[data-testid*="list-item"]','[role="listitem"]','[role="row"]'];const rows=[...new Set(selectors.flatMap(s=>[...document.querySelectorAll(s)]))];const row=rows.find(r=>{const t=r.querySelector('span[title],[title]');const label=(t?.getAttribute('title')||r.getAttribute('aria-label')||r.querySelector('[dir="auto"]')?.textContent||'').split(',')[0].trim();return label===${safeName};});if(row)row.click();})()`);
   await wait(850);
   const item = await waJS(`(()=>{const all=[...document.querySelectorAll('.message-in')];const node=all.at(-1);if(!node)return null;const text=node.querySelector('.selectable-text')?.innerText?.trim()||node.innerText?.trim()||'';const raw=node.getAttribute('data-pre-plain-text')||node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text')||'';const sender=raw.match(/\\]\\s*([^:]+):/)?.[1]?.trim()||'';const els=[...node.querySelectorAll('[data-mention-id],[data-testid*="mention" i],[aria-label*="mention" i],a[href*="@s.whatsapp.net"],span[title]')];const mentions=els.map(el=>{const attrs=[...el.attributes];const values=attrs.map(a=>a.value).join(' ');const marked=el.hasAttribute('data-mention-id')||attrs.some(a=>/mention|jid/i.test(a.name))||/\\d{8,16}@s\\.whatsapp\\.net/i.test(values)||el.innerText?.trim().startsWith('@');return {text:(el.innerText||el.textContent||el.getAttribute('title')||'').trim(),raw:values,marked};}).filter(m=>m.marked);const inline=[...text.matchAll(/@([+\\d][\\d\\s().-]{7,20})/g)].map(m=>({text:'@'+m[1].trim(),raw:m[1],marked:true}));const context=[...document.querySelectorAll('.message-in,.message-out')].slice(-8).map(n=>(n.classList.contains('message-out')?'أنا':'عضو')+': '+(n.querySelector('.selectable-text')?.innerText?.trim()||n.innerText?.trim()||'')).join('\\n');return {text,sender,context,mentions:[...mentions,...inline]};})()`);
   if (!item) return;
