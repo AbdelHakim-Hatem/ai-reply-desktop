@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Desktop WhatsApp Web AI reply assistant",
   "main": "main.cjs",
-  "scripts": { "start": "electron .", "pack": "electron-builder --dir", "dist": "electron-builder" },
+  "scripts": { "start": "electron .", "pack": "electron-builder --dir --publish never", "dist": "electron-builder --publish never" },
   "devDependencies": { "electron": "^38.0.0", "electron-builder": "^26.0.12" },
   "build": {
     "appId": "local.ai.reply.desktop",
