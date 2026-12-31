@@ -97,6 +97,10 @@ $('openWhatsApp').addEventListener('click', async () => {
   try { await window.desktop.openWhatsApp(); setStatus('monitorStatus', 'واتساب اتفتح. سجّل الدخول لو طلب منك.'); logActivity('اتفتحت نافذة واتساب.'); }
   catch (error) { setStatus('monitorStatus', error.message); }
 });
+$('reloadWhatsApp').addEventListener('click', async () => {
+  try { await window.desktop.reloadWhatsApp(); setStatus('monitorStatus', 'أعدت تحميل WhatsApp Web. انتظر ظهور QR أو شاشة المحادثات.'); logActivity('طلب إعادة تحميل WhatsApp Web.'); }
+  catch (error) { setStatus('monitorStatus', error.message); logActivity(`فشلت إعادة تحميل واتساب: ${error.message}`); }
+});
 $('scanGroups').addEventListener('click', async () => {
   try { knownChats = await window.desktop.scanGroups(); renderGroups(); setStatus('groupsStatus', `ظهر ${knownChats.length} محادثة. علّم المجموعات المطلوبة واحفظ الاختيار.`); logActivity(`جرد المحادثات: ظهر ${knownChats.length} محادثة.`); }
   catch (error) { setStatus('groupsStatus', error.message); }

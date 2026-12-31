@@ -49,6 +49,18 @@ function ensureWhatsApp() {
   whatsappWindow = new BrowserWindow({ width: 1250, height: 850, title: 'WhatsApp Web', webPreferences: { partition: 'persist:whatsapp-web', contextIsolation: true, nodeIntegration: false, sandbox: true } });
   const chromeVersion = process.versions.chrome;
   whatsappWindow.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`);
+  whatsappWindow.webContents.on('did-start-loading', () => emit('WhatsApp Web بدأ التحميل.'));
+  whatsappWindow.webContents.on('did-finish-load', () => emit(`WhatsApp Web اكتمل تحميله (${process.versions.chrome}).`));
+  whatsappWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame) emit(`فشل تحميل واتساب: ${errorDescription} (${errorCode}) — ${String(validatedURL).split('/').slice(0, 3).join('/')}`);
+  });
+  whatsappWindow.webContents.on('console-message', (_event, level, message) => {
+    if (level >= 2 && /qr|socket|websocket|network|login|link|error|fail/i.test(message)) {
+      const safeMessage = String(message).replace(/https?:\/\/\S+/gi, '[URL]').replace(/([?&](?:token|code|key)=)[^&\s]+/gi, '$1[redacted]').slice(0, 240);
+      emit(`WhatsApp Web console: ${safeMessage}`);
+    }
+  });
+  whatsappWindow.webContents.on('render-process-gone', (_event, details) => emit(`عملية عرض واتساب توقفت: ${details.reason} (${details.exitCode}).`));
   whatsappWindow.loadURL('https://web.whatsapp.com/');
   whatsappWindow.on('closed', () => { whatsappWindow = null; if (monitorTimer) { clearInterval(monitorTimer); monitorTimer = null; emit('اتقفل واتساب؛ الرصد متوقف.'); } });
   return whatsappWindow;
@@ -195,6 +207,12 @@ async function monitorTick() {
 ipcMain.handle('config:load', async () => { const config = await readConfig(); if (sessionApiKey) config.apiKey = sessionApiKey; return { ...config, providers }; });
 ipcMain.handle('config:save', (_event, config) => saveConfig(config));
 ipcMain.handle('whatsapp:open', () => { ensureWhatsApp(); return { ok: true }; });
+ipcMain.handle('whatsapp:reload', () => {
+  if (!whatsappWindow || whatsappWindow.isDestroyed()) throw new Error('افتح واتساب الأول.');
+  whatsappWindow.webContents.reload();
+  whatsappWindow.show(); whatsappWindow.focus();
+  return { ok: true };
+});
 ipcMain.handle('whatsapp:scan', async () => scanGroups());
 ipcMain.handle('whatsapp:identity', () => detectIdentity());
 ipcMain.handle('ai:test', (_event, config) => testApi(config));
