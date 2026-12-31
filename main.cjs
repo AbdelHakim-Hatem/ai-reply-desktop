@@ -12,6 +12,7 @@ let whatsappWindow;
 let monitorTimer;
 let monitorBusy = false;
 let lastPreviews = new Map();
+let lastScanLogAt = 0;
 let sessionApiKey = '';
 
 function configPath() { return path.join(app.getPath('userData'), 'settings.json'); }
@@ -154,7 +155,7 @@ async function processMention(name, config) {
   await waJS(`(()=>{const selectors=['div[data-testid="chat-list"] div[data-testid="cell-frame-container"]','[data-testid="chat-list"] [data-testid*="list-item"]','div[aria-label="Chat list"] [role="row"]','div[id="side"] [data-testid*="list-item"]','[data-testid="cell-frame-container"]','[data-testid*="list-item"]','[role="listitem"]','[role="row"]'];const rows=[...new Set(selectors.flatMap(s=>[...document.querySelectorAll(s)]))];const row=rows.find(r=>{const t=r.querySelector('span[title],[title]');const label=(t?.getAttribute('title')||r.getAttribute('aria-label')||r.querySelector('[dir="auto"]')?.textContent||'').split(',')[0].trim();return label===${safeName};});if(row)row.click();})()`);
   await wait(850);
   const item = await waJS(`(()=>{const all=[...document.querySelectorAll('.message-in')];const node=all.at(-1);if(!node)return null;const text=node.querySelector('.selectable-text')?.innerText?.trim()||node.innerText?.trim()||'';const raw=node.getAttribute('data-pre-plain-text')||node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text')||'';const sender=raw.match(/\\]\\s*([^:]+):/)?.[1]?.trim()||'';const els=[...node.querySelectorAll('[data-mention-id],[data-testid*="mention" i],[aria-label*="mention" i],a[href*="@s.whatsapp.net"],span[title],button,[role="button"]')];const mentions=els.map(el=>{const attrs=[...el.attributes];const values=attrs.map(a=>a.value).join(' ');const label=(el.innerText||el.textContent||el.getAttribute('title')||'').trim();const marked=el.hasAttribute('data-mention-id')||attrs.some(a=>/mention|jid/i.test(a.name))||/\\d{8,16}@s\\.whatsapp\\.net/i.test(values)||label.startsWith('@');return {text:label,raw:values,marked};}).filter(m=>m.marked);const inline=[...text.matchAll(/@([+\\d][\\d\\s().-]{7,20})/g)].map(m=>({text:'@'+m[1].trim(),raw:m[1],marked:true}));const context=[...document.querySelectorAll('.message-in,.message-out')].slice(-8).map(n=>(n.classList.contains('message-out')?'أنا':'عضو')+': '+(n.querySelector('.selectable-text')?.innerText?.trim()||n.innerText?.trim()||'')).join('\\n');return {text,sender,context,mentions:[...mentions,...inline]};})()`);
-  if (!item) return;
+  if (!item) { emit(`المجموعة ${name} اتفتحت لكن تعذر قراءة الرسالة الواردة الأخيرة.`); return; }
   if (!isOwnMention(item, config)) { emit(`اتخطت رسالة في ${name}: المنشن مش ظاهر إنه موجه لحسابك.`); return; }
   const blocked = String(config.blocked || '').split(/\r?\n/).map(v => v.trim()).filter(Boolean);
   if (blocked.some(v => normalizeDigits(v) ? normalizeDigits(item.sender).includes(normalizeDigits(v)) : item.sender.toLowerCase().includes(v.toLowerCase())) || (blocked.length && !item.sender)) { emit(`تخطيت رسالة في ${name} حسب قائمة المنع.`); return; }
@@ -171,6 +172,12 @@ async function monitorTick() {
     const config = await readConfig();
     if (!config.selectedGroups?.length || (!normalizeDigits(config.phone) && !String(config.selfName || '').trim() && !String(config.selfUsername || '').trim() && !String(config.selfWid || '').trim())) return;
     const chats = await scanGroups();
+    const selectedVisible = chats.filter(chat => config.selectedGroups.includes(chat.name));
+    const possibleMentions = selectedVisible.filter(chat => chat.mentionHint || (normalizeDigits(config.phone) && normalizeDigits(chat.preview).includes(normalizeDigits(config.phone))));
+    if (Date.now() - lastScanLogAt >= 30000) {
+      lastScanLogAt = Date.now();
+      emit(`فحص دوري: ${selectedVisible.length}/${config.selectedGroups.length} مجموعة ظاهرة، ${possibleMentions.length} معاينة فيها إشارة منشن.`);
+    }
     for (const chat of chats) {
       if (!config.selectedGroups.includes(chat.name)) continue;
       const old = lastPreviews.get(chat.name);
@@ -206,6 +213,7 @@ ipcMain.handle('monitor:set', async (_event, enabled) => {
   lastPreviews = new Map();
   if (monitorTimer) clearInterval(monitorTimer);
   monitorTimer = setInterval(() => { void monitorTick(); }, 1800);
+  lastScanLogAt = 0;
   void monitorTick();
   return { active: true };
 });

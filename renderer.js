@@ -86,7 +86,7 @@ $('openWhatsApp').addEventListener('click', async () => {
   catch (error) { setStatus('monitorStatus', error.message); }
 });
 $('scanGroups').addEventListener('click', async () => {
-  try { knownChats = await window.desktop.scanGroups(); renderGroups(); setStatus('groupsStatus', `ظهر ${knownChats.length} محادثة. علّم المجموعات المطلوبة واحفظ الاختيار.`); }
+  try { knownChats = await window.desktop.scanGroups(); renderGroups(); setStatus('groupsStatus', `ظهر ${knownChats.length} محادثة. علّم المجموعات المطلوبة واحفظ الاختيار.`); logActivity(`جرد المحادثات: ظهر ${knownChats.length} محادثة.`); }
   catch (error) { setStatus('groupsStatus', error.message); }
 });
 $('saveGroups').addEventListener('click', async () => {
@@ -109,6 +109,7 @@ $('detectIdentity').addEventListener('click', async () => {
     if (identity.username) config.selfUsername = identity.username;
     if (!identity.phone && !identity.name && !identity.wid && !identity.username) throw new Error('واتساب لم يعرض هوية الحساب. افتح ملفك الشخصي في واتساب أو أدخل الاسم والرقم يدويًا.');
     setStatus('saveStatus', `تم التقاط ${[identity.name, identity.phone, identity.username && `@${identity.username}`].filter(Boolean).join(' · ')}. اضغط حفظ الإعدادات.`);
+    logActivity('تم التقاط هوية حساب واتساب.');
   } catch (error) { setStatus('saveStatus', error.message); }
 });
 $('testApi').addEventListener('click', async event => {
@@ -116,6 +117,7 @@ $('testApi').addEventListener('click', async event => {
   try {
     const result = await window.desktop.testApi({ provider: $('provider').value, model: $('model').value, apiKey: $('apiKey').value.trim() });
     setStatus('saveStatus', result.message);
+    logActivity(result.message);
   } catch (error) { setStatus('saveStatus', `فشل الاختبار: ${error.message}`); }
   finally { button.disabled = false; }
 });
