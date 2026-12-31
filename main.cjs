@@ -55,7 +55,7 @@ function ensureWhatsApp() {
     if (isMainFrame) emit(`فشل تحميل واتساب: ${errorDescription} (${errorCode}) — ${String(validatedURL).split('/').slice(0, 3).join('/')}`);
   });
   whatsappWindow.webContents.on('console-message', (_event, level, message) => {
-    if (level >= 2 && /qr|socket|websocket|network|login|link|error|fail/i.test(message)) {
+    if (level >= 3 && /qr|socket|websocket|network|login|error|fail/i.test(message)) {
       const safeMessage = String(message).replace(/https?:\/\/\S+/gi, '[URL]').replace(/([?&](?:token|code|key)=)[^&\s]+/gi, '$1[redacted]').slice(0, 240);
       emit(`WhatsApp Web console: ${safeMessage}`);
     }
@@ -168,7 +168,11 @@ async function processMention(name, config) {
   await wait(850);
   const item = await waJS(`(()=>{const all=[...document.querySelectorAll('.message-in')];const node=all.at(-1);if(!node)return null;const text=node.querySelector('.selectable-text')?.innerText?.trim()||node.innerText?.trim()||'';const raw=node.getAttribute('data-pre-plain-text')||node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text')||'';const sender=raw.match(/\\]\\s*([^:]+):/)?.[1]?.trim()||'';const els=[...node.querySelectorAll('[data-mention-id],[data-testid*="mention" i],[aria-label*="mention" i],a[href*="@s.whatsapp.net"],span[title],button,[role="button"]')];const mentions=els.map(el=>{const attrs=[...el.attributes];const values=attrs.map(a=>a.value).join(' ');const label=(el.innerText||el.textContent||el.getAttribute('title')||'').trim();const marked=el.hasAttribute('data-mention-id')||attrs.some(a=>/mention|jid/i.test(a.name))||/\\d{8,16}@s\\.whatsapp\\.net/i.test(values)||label.startsWith('@');return {text:label,raw:values,marked};}).filter(m=>m.marked);const inline=[...text.matchAll(/@([+\\d][\\d\\s().-]{7,20})/g)].map(m=>({text:'@'+m[1].trim(),raw:m[1],marked:true}));const context=[...document.querySelectorAll('.message-in,.message-out')].slice(-8).map(n=>(n.classList.contains('message-out')?'أنا':'عضو')+': '+(n.querySelector('.selectable-text')?.innerText?.trim()||n.innerText?.trim()||'')).join('\\n');return {text,sender,context,mentions:[...mentions,...inline]};})()`);
   if (!item) { emit(`المجموعة ${name} اتفتحت لكن تعذر قراءة الرسالة الواردة الأخيرة.`); return; }
-  if (!isOwnMention(item, config)) { emit(`اتخطت رسالة في ${name}: المنشن مش ظاهر إنه موجه لحسابك.`); return; }
+  if (!isOwnMention(item, config)) {
+    const identityKinds = [normalizeDigits(config.phone) && 'رقم', config.selfName && 'اسم', config.selfUsername && 'username', config.selfWid && 'معرّف'].filter(Boolean).join('، ') || 'غير مضبوطة';
+    emit(`اتخطت رسالة في ${name}: الهدف لم يطابق هويتك المحفوظة (${identityKinds}). راجع الاسم/الرقم في الإعدادات.`);
+    return;
+  }
   const blocked = String(config.blocked || '').split(/\r?\n/).map(v => v.trim()).filter(Boolean);
   if (blocked.some(v => normalizeDigits(v) ? normalizeDigits(item.sender).includes(normalizeDigits(v)) : item.sender.toLowerCase().includes(v.toLowerCase())) || (blocked.length && !item.sender)) { emit(`تخطيت رسالة في ${name} حسب قائمة المنع.`); return; }
   emit(`وصل منشن في ${name}؛ بجهّز الرد…`);
@@ -232,6 +236,7 @@ ipcMain.handle('monitor:set', async (_event, enabled) => {
   if (monitorTimer) clearInterval(monitorTimer);
   monitorTimer = setInterval(() => { void monitorTick(); }, 1800);
   lastScanLogAt = 0;
+  emit(`بدأ الرصد على ${config.selectedGroups.length} مجموعة. هيتحقق من هوية كل منشن قبل الرد.`);
   void monitorTick();
   return { active: true };
 });

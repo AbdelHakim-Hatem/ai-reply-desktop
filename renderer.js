@@ -76,7 +76,10 @@ async function persistConfig() {
   return window.desktop.save(config);
 }
 async function load() {
-  try { const savedLog = JSON.parse(localStorage.getItem(activityKey) || '[]'); if (Array.isArray(savedLog)) activityEntries = savedLog.slice(-5000); } catch { activityEntries = []; }
+  try {
+    const savedLog = JSON.parse(localStorage.getItem(activityKey) || '[]');
+    if (Array.isArray(savedLog)) activityEntries = savedLog.filter(entry => !/WhatsApp Web console: The resource .* was preloaded using link preload/i.test(String(entry?.message || ''))).slice(-5000);
+  } catch { activityEntries = []; }
   renderActivity();
   config = await window.desktop.load();
   for (const id of ['phone', 'selfName', 'knowledge', 'persona', 'blocked']) $(id).value = config[id] || '';
