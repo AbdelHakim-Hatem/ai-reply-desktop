@@ -2,17 +2,27 @@ const $ = id => document.getElementById(id);
 let config = {};
 let knownChats = [];
 let monitorActive = false;
+const activityKey = 'activityLog';
+let activityEntries = [];
 
 function setStatus(id, text) { $(id).textContent = text || ''; }
-function logActivity(message) {
+function renderActivity() {
   const list = $('activityLog');
-  list.querySelector('.empty-log')?.remove();
-  const item = document.createElement('li');
-  const time = document.createElement('time');
-  time.textContent = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-  const text = document.createElement('span'); text.textContent = message;
-  item.append(time, text); list.prepend(item);
-  while (list.children.length > 15) list.lastElementChild.remove();
+  list.replaceChildren();
+  if (!activityEntries.length) { const empty = document.createElement('li'); empty.className = 'empty-log'; empty.textContent = 'لسه مفيش نشاط. افتح واتساب وابدأ الرصد.'; list.append(empty); return; }
+  for (const entry of activityEntries.slice(-300).reverse()) {
+    const item = document.createElement('li');
+    const time = document.createElement('time');
+    time.textContent = new Date(entry.at).toLocaleString('ar-EG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const text = document.createElement('span'); text.textContent = entry.message;
+    item.append(time, text); list.append(item);
+  }
+}
+function logActivity(message) {
+  activityEntries.push({ at: new Date().toISOString(), message: String(message) });
+  if (activityEntries.length > 5000) activityEntries = activityEntries.slice(-5000);
+  try { localStorage.setItem(activityKey, JSON.stringify(activityEntries)); } catch {}
+  renderActivity();
 }
 function setTab(name) {
   document.querySelectorAll('.tab').forEach(button => {
@@ -66,6 +76,8 @@ async function persistConfig() {
   return window.desktop.save(config);
 }
 async function load() {
+  try { const savedLog = JSON.parse(localStorage.getItem(activityKey) || '[]'); if (Array.isArray(savedLog)) activityEntries = savedLog.slice(-5000); } catch { activityEntries = []; }
+  renderActivity();
   config = await window.desktop.load();
   for (const id of ['phone', 'selfName', 'knowledge', 'persona', 'blocked']) $(id).value = config[id] || '';
   $('apiKey').value = config.apiKey || '';
@@ -98,6 +110,7 @@ $('save').addEventListener('click', async () => {
   try {
     const result = await persistConfig();
     setStatus('saveStatus', result.encrypted ? 'اتحفظت الإعدادات ومفتاح API مشفر محليًا.' : 'اتحفظت الإعدادات. المفتاح سيتطلب إدخاله عند تشغيل البرنامج مرة أخرى.');
+    logActivity('تم حفظ الإعدادات.');
   } catch (error) { setStatus('saveStatus', `تعذر الحفظ: ${error.message}`); }
 });
 $('detectIdentity').addEventListener('click', async () => {
@@ -118,7 +131,7 @@ $('testApi').addEventListener('click', async event => {
     const result = await window.desktop.testApi({ provider: $('provider').value, model: $('model').value, apiKey: $('apiKey').value.trim() });
     setStatus('saveStatus', result.message);
     logActivity(result.message);
-  } catch (error) { setStatus('saveStatus', `فشل الاختبار: ${error.message}`); }
+  } catch (error) { setStatus('saveStatus', `فشل الاختبار: ${error.message}`); logActivity(`فشل اختبار API: ${error.message}`); }
   finally { button.disabled = false; }
 });
 
@@ -136,7 +149,7 @@ $('knowledgeFiles').addEventListener('change', () => addFiles('knowledgeFiles', 
 $('personaFiles').addEventListener('change', () => addFiles('personaFiles', 'persona', 'personaFileStatus'));
 $('autoSend').addEventListener('change', async () => {
   updateSendModeLabel();
-  try { await persistConfig(); setStatus('monitorStatus', $('autoSend').checked ? 'وضع الإرسال التلقائي شغال.' : 'وضع المسودة شغال.'); }
+  try { await persistConfig(); const message = $('autoSend').checked ? 'وضع الإرسال التلقائي شغال.' : 'وضع المسودة شغال.'; setStatus('monitorStatus', message); logActivity(message); }
   catch (error) { setStatus('monitorStatus', error.message); }
 });
 $('toggleMonitor').addEventListener('click', async () => {
