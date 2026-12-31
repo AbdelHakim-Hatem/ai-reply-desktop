@@ -125,20 +125,7 @@ ipcMain.handle('config:load', async () => { const config = await readConfig(); i
 ipcMain.handle('config:save', (_event, config) => saveConfig(config));
 ipcMain.handle('whatsapp:open', () => { ensureWhatsApp(); return { ok: true }; });
 ipcMain.handle('whatsapp:scan', async () => scanGroups());
-ipcMain.handle('ai:draft', async (_event, payload) => {
-  const config = await readConfig();
-  const sender = String(payload.sender || '').trim();
-  const blocked = String(config.blocked || '').split(/\r?\n/).map(item => item.trim()).filter(Boolean);
-  if (blocked.length && !sender) throw new Error('اكتب اسم أو رقم المرسل عشان أتحقق من قائمة المنع.');
-  const senderDigits = normalizeDigits(sender);
-  const isBlocked = blocked.some(item => {
-    const itemDigits = normalizeDigits(item);
-    return itemDigits ? senderDigits.includes(itemDigits) : sender.toLocaleLowerCase().includes(item.toLocaleLowerCase());
-  });
-  if (isBlocked) throw new Error('المرسل موجود في قائمة المنع؛ لم أجهز ردًا.');
-  return { reply: await generateReply(config, payload.message, payload.context, payload.groupName) };
-});
-ipcMain.handle('whatsapp:write', (_event, payload) => typeReply(payload.reply, payload.send === true));
+ipcMain.handle('monitor:status', () => ({ active: !!monitorTimer }));
 ipcMain.handle('monitor:set', async (_event, enabled) => {
   if (!enabled) { if (monitorTimer) clearInterval(monitorTimer); monitorTimer = null; return { active: false }; }
   const config = await readConfig();
