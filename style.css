@@ -296,3 +296,9 @@ button:disabled { opacity: 0.55; cursor: wait; }
 .wa-empty { display: grid; justify-items: center; gap: 6px; padding: 26px 0 10px; color: var(--muted); }
 .wa-empty-icon { font-size: 34px; line-height: 1; color: #c9cec7; }
 .wa-empty p { margin: 0; font-size: 13px; }
+
+.attention-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; max-height: 320px; overflow: auto; }
+.attention-list li { border: 1px solid #e6e8e3; border-radius: 12px; padding: 10px 12px; display: grid; gap: 6px; font-size: 13px; }
+.attention-list .meta { color: var(--muted); font-size: 12px; }
+.attention-list .row-actions { display: flex; gap: 8px; }
+.attention-list .row-actions button { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid #d8dbd4; background: #fff; cursor: pointer; }

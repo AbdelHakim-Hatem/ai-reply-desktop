@@ -27,7 +27,7 @@ class FakeClient extends EventEmitter {
           if (src.includes('location.hash')) return '120363000000000000@g.us';
           if (src.includes('data-id')) return true;
           if (src.includes('header')) return 'فريق الدعم';
-          if (src.includes('innerText')) return 'draft typed';
+          if (src.includes('innerText')) return global.__composerSent ? '' : 'draft typed';
           if (src.includes('scrollTop')) return true;
           return { ok: true, sent: false };
         },
@@ -38,7 +38,11 @@ class FakeClient extends EventEmitter {
           if (name.startsWith('#side')) return { click: async () => {} };
           return null;
         },
-        keyboard: { type: async () => {}, press: async () => {}, down: async () => {}, up: async () => {}, sendCharacter: async () => {} }
+        keyboard: {
+          type: async () => {},
+          press: async key => { if (global.__failTyping && String(key) === 'Enter') throw new Error('boom in reply'); if (String(key) === 'Enter') { global.__composerSent = true; if (typeof sentMessages !== 'undefined') sentMessages.push({ id: 'UI-SEND', text: 'typed', via: 'ui' }); } },
+          down: async () => {}, up: async () => {}, sendCharacter: async () => {}
+        }
       }
     };
   }
@@ -125,7 +129,7 @@ async function waitForQueueIdle(timeoutMs = 20000) {
 const baseConfig = {
   provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key',
   phone: '+201014888600', selfName: '', knowledge: 'سعر الخدمة 100 جنيه', persona: 'رد بالمصري',
-  blocked: '', selectedGroups: ['فريق الدعم'], autoSend: false, cacheMinutes: 0, humanMode: false, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 5, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, splitAfterChars: 400, restMinutes: 0 }
+  blocked: '', selectedGroups: ['فريق الدعم'], autoSend: false, cacheMinutes: 0, humanMode: false, savings: { directFact: true, trivialSkip: true, cacheHit: true, ruleIntent: true, shortContext: true }, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 5, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, splitAfterChars: 400, restMinutes: 0 }
 };
 
 test('settings round-trip through the config file', async () => {
@@ -519,15 +523,17 @@ test('an exception in the reply path skips the message and sends nothing', async
   sentMessages.length = 0;
   const original = global.fetch;
   global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'رد' } }] }), { status: 200 });
-  const broken = { ...makeMessage(chat, 'الاوردر متأخر ومش راضي'), reply: async () => { throw new Error('boom in reply'); } };
+  global.__failTyping = true;
+  const broken = { ...makeMessage(chat, 'الاوردر متأخر ومش راضي'), reply: async () => { throw new Error('boom in reply api'); } };
   client.emit('message', broken);
   await waitForLog(/"event":"reply\.error"/, 8000);
   global.fetch = original;
   await call('monitor:set', false);
+  global.__failTyping = false;
   assert.equal(sentMessages.length, 0, 'nothing is sent when the reply path throws');
   const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
   assert.match(text, /"event":"reply\.error"/);
-  assert.match(text, /boom in reply/);
+  assert.match(text, /send\.api|مقدرتش أبعت/);
   assert.match(text, /"reason":"error"/);
 });
 
@@ -548,4 +554,27 @@ test('the auto-send path computes its typing time without a reference error', as
   const errorLines = text.split('\n').filter(row => row.includes('"event":"reply.error"') && row.includes('typingMs'));
   assert.equal(errorLines.length, 0, 'no ReferenceError on the auto-send path');
   assert.ok(sentMessages.length >= 1);
+});
+
+test('a price that lives only in the knowledge box answers without a model call', async () => {
+  await waitForQueueIdle();
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('instructions:save', { facts: [] });
+  await call('config:save', { ...baseConfig, cacheMinutes: 0, knowledge: 'خدمة المطبخ بـ 500 ج', behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'موديل' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, 'بكام خدمة المطبخ؟'));
+  await sleep(900);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.equal(providerCalls, 0);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  const line = text.split('\n').filter(row => row.includes('"event":"fact.match"')).pop();
+  assert.match(line, /"source":"knowledge"/);
+  assert.match(line, /خدمة المطبخ/);
+  const drafts = fs.readFileSync(path.join(userData, 'drafts.jsonl'), 'utf8');
+  assert.match(drafts, /خدمة المطبخ بـ 500 ج/);
 });

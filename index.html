@@ -92,6 +92,17 @@
         <div class="card">
           <div class="status-row">
             <div class="status-text">
+              <span class="label">رسائل محتاجة نظرة <b id="attentionCount">0</b></span>
+              <p id="attentionState" class="muted">مفيش رسائل محتاجة نظرة.</p>
+            </div>
+            <button id="attentionRefresh" class="button button-ghost" type="button">تحديث</button>
+          </div>
+          <ul id="attentionList" class="attention-list"></ul>
+        </div>
+
+        <div class="card">
+          <div class="status-row">
+            <div class="status-text">
               <span class="label">آخر حدث</span>
               <p id="monitorStatus" class="status" role="status">الرصد متوقف.</p>
               <span class="label">آخر منشن</span>

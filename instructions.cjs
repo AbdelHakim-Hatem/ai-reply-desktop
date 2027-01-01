@@ -190,11 +190,56 @@ function matchFacts(instructions, message) {
   return instructions.facts.filter(item => factMatches(item, words));
 }
 
-function decideFallback(instructions, message, intent) {
+function decideFallback(instructions, message, intent, knowledge = '') {
   const words = tokens(message);
   if (!words.length) return FALLBACK_TEXT;
   if (intent !== 'price') return '';
-  return matchFacts(instructions, message).length ? '' : FALLBACK_TEXT;
+  if (matchFacts(instructions, message).length) return '';
+  return matchKnowledge(knowledge, message) ? '' : FALLBACK_TEXT;
+}
+
+// The free text in قاعدة المعرفة is a source too. Each line becomes a small
+// record: the service on the left of a separator, the rest as written.
+const KNOWLEDGE_SEPARATORS = [/\s+بـ\s+/, /\s*[:=]\s*/, /\s+ب\s+/, /\s+—\s+/, /\s+-\s+/];
+
+function parseKnowledge(knowledge) {
+  return String(knowledge || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map(line => {
+      let service = '';
+      let detail = '';
+      for (const separator of KNOWLEDGE_SEPARATORS) {
+        const match = line.match(separator);
+        if (match && match.index > 0) {
+          service = line.slice(0, match.index).trim();
+          detail = line.slice(match.index + match[0].length).trim();
+          break;
+        }
+      }
+      if (!service) {
+        const price = line.match(/\d[\d.,]*/);
+        if (price) { service = line.slice(0, price.index).trim(); detail = line.slice(price.index).trim(); }
+        else service = line;
+      }
+      const priceMatch = detail.match(/(\d[\d.,]*\s*(?:جنيه|ج\.?م?|EGP|ريال|دولار)?)/i) || detail.match(/(\d[\d.,]*)/);
+      return { service, detail, price: priceMatch ? priceMatch[1].trim() : '', raw: line };
+    })
+    .filter(item => item.service);
+}
+
+function matchKnowledge(knowledge, message) {
+  const words = tokens(message);
+  if (!words.length) return null;
+  const rows = parseKnowledge(knowledge);
+  for (const row of rows) {
+    const serviceTokens = tokens(row.service);
+    if (!serviceTokens.length) continue;
+    const hit = serviceTokens.some(word => words.includes(word)) || words.some(word => serviceTokens.some(candidate => word.length >= 3 && candidate.slice(0, 3) === word.slice(0, 3)));
+    if (hit) return row;
+  }
+  return null;
 }
 
 const TRIVIAL_PATTERNS = [
@@ -213,22 +258,29 @@ function questionKey(message) { return tokens(message).sort().join(' '); }
 
 // A question the facts already answer never needs a model call: the reply is
 // built from the stored row itself.
-function directAnswer(instructions, message, intent) {
+function directAnswer(instructions, message, intent, knowledge = '') {
+  if (intent !== 'price' && intent !== 'request') return null;
   const matched = matchFacts(instructions, message);
-  if (!matched.length) return '';
-  if (intent !== 'price' && intent !== 'request') return '';
-  const row = matched[0];
-  if (intent === 'price' && !row.price && !/\d/.test(String(row.service || ''))) return '';
-  const parts = [row.service];
-  if (row.price) parts.push(`السعر ${row.price}`);
-  if (row.duration) parts.push(`المدة ${row.duration}`);
-  if (row.notes) parts.push(row.notes);
-  return `${parts.filter(Boolean).join(' — ')}.`;
+  if (matched.length) {
+    const row = matched[0];
+    if (intent === 'price' && !row.price && !/\d/.test(String(row.service || ''))) return null;
+    const parts = [row.service];
+    if (row.price) parts.push(`السعر ${row.price}`);
+    if (row.duration) parts.push(`المدة ${row.duration}`);
+    if (row.notes) parts.push(row.notes);
+    return { text: `${parts.filter(Boolean).join(' — ')}.`, source: 'row', service: row.service, price: row.price || '' };
+  }
+  const fromText = matchKnowledge(knowledge, message);
+  if (fromText) {
+    // Written exactly as the user wrote it: no unit is invented.
+    return { text: `${fromText.raw}.`, source: 'knowledge', service: fromText.service, price: fromText.price || '' };
+  }
+  return null;
 }
 
 function buildPlan({ instructions, message, context = '', groupName = '', knowledge = '' }) {
   const intent = classifyIntent(message);
-  const fallback = decideFallback(instructions, message, intent);
+  const fallback = decideFallback(instructions, message, intent, knowledge);
   const matched = matchFacts(instructions, message);
   const plan = {
     intent,
@@ -285,6 +337,8 @@ module.exports = {
   isTrivial,
   questionKey,
   directAnswer,
+  parseKnowledge,
+  matchKnowledge,
   normalizeArabic,
   tokens,
   buildPlan,

@@ -67,7 +67,7 @@ class FakeClient extends EventEmitter {
           if (src.includes('location.hash')) return '120363000000000000@g.us';
           if (src.includes('data-id')) return true;
           if (src.includes('header')) return 'فريق الدعم';
-          if (src.includes('innerText')) return 'draft typed';
+          if (src.includes('innerText')) return global.__composerSent ? '' : 'draft typed';
           if (src.includes('scrollTop')) return true;
           return { ok: true, sent: false };
         },

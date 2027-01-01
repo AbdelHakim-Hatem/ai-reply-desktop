@@ -146,13 +146,15 @@ async function composeReply(config, message, context, groupName = '') {
     await logEvent('llm.called', { called: false, reason: 'fallback', intent: plan.intent });
     return { text: plan.fallback, intent: plan.intent, fallback: true };
   }
-  const direct = savings.directFact ? instructionsLib.directAnswer(instructions, message, plan.intent) : '';
+  const direct = savings.directFact ? instructionsLib.directAnswer(instructions, message, plan.intent, config.knowledge || '') : null;
   if (direct) {
     used.directFact = true;
+    await logEvent('fact.match', { source: direct.source, service: direct.service, price: direct.price });
     await logEvent('savings', used);
     await logEvent('llm.called', { called: false, reason: 'fact-direct', intent: plan.intent });
-    return { text: direct, intent: plan.intent, fallback: false, source: 'facts' };
+    return { text: direct.text, intent: plan.intent, fallback: false, source: direct.source };
   }
+  await logEvent('fact.match', { source: 'none' });
   const key = instructionsLib.questionKey(message);
   const ttl = Math.max(0, Number(config.cacheMinutes ?? 60)) * 60000;
   const cached = savings.cacheHit ? answerCache.get(key) : null;
@@ -202,6 +204,27 @@ const replyTimes = [];
 const answerCache = new Map();
 // One visible WhatsApp window means one reply at a time: a FIFO queue with a
 // single worker, one job per chat, and the newest message of a chat wins.
+// Messages nobody answered, kept on disk so they can be reviewed later.
+function attentionPath() { return path.join(app.getPath('userData'), 'attention.jsonl'); }
+async function noteAttention(entry) {
+  try {
+    const row = { at: new Date().toISOString(), ...entry };
+    await fs.mkdir(app.getPath('userData'), { recursive: true });
+    await fs.appendFile(attentionPath(), `${JSON.stringify(row)}\n`, 'utf8');
+    const rows = await readAttention();
+    if (rows.length > 500) {
+      const keep = rows.slice(-500);
+      await fs.writeFile(attentionPath(), keep.map(item => JSON.stringify(item)).join('\n') + '\n', 'utf8');
+    }
+  } catch (error) { await logError('attention.write', error); }
+}
+async function readAttention() {
+  try {
+    const raw = await fs.readFile(attentionPath(), 'utf8');
+    return raw.split('\n').filter(Boolean).map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
+  } catch { return []; }
+}
+
 const replyQueue = [];
 const queueStats = { processed: 0, skipped: 0, coalesced: 0 };
 let processingQueue = false;
@@ -790,31 +813,43 @@ function splitReply(text, limit) {
   return parts.filter(Boolean);
 }
 
+// One path for drafts and for auto-send: the chat is opened, the message is
+// quoted, the composer is typed into with real key events, and only then does
+// auto-send press Enter. The library call stays as a logged fallback.
 async function deliverReply(chat, message, text, autoSend, behavior = BEHAVIOR_DEFAULTS) {
-  if (!autoSend) return typeDraft(chat, message, text, behavior);
-  // Human pacing: the group sees the typing indicator for a length that matches
-  // the reply, then the message lands.
-  const parts = splitReply(text, behavior.splitAfterChars);
-  let sent;
-  let typingMs = 0;
-  for (const [index, part] of parts.entries()) {
-    await chat.sendStateTyping().catch(() => {});
-    typingMs += Math.min(15000, 900 + part.length * 45 + Math.random() * 1200);
-    await wait(typingMs);
-    await chat.clearState().catch(() => {});
-    if (index === 0 && typeof message?.reply === 'function') {
-      sent = await message.reply(part);
-      await logEvent('reply.quoted', { via: 'message.reply' });
-    } else {
-      sent = await waClient.sendMessage(chat.id._serialized, part);
-      await logEvent('reply.quoted', { via: 'sendMessage', part: index + 1, parts: parts.length });
-    }
-    if (index < parts.length - 1) await wait(randomBetween(2000, 4000));
+  const composed = await typeDraft(chat, message, text, behavior);
+  if (!composed.ok) return composed;
+  if (!autoSend) return { ...composed, sent: false, via: 'ui' };
+  const page = waPage();
+  await wait(randomBetween(behavior.postTypeMinMs ?? 1000, behavior.postTypeMaxMs ?? 2000));
+  let via = 'ui';
+  let sentOk = false;
+  try {
+    await page.keyboard.press('Enter');
+    await wait(1200);
+    const left = await page.evaluate(() => {
+      const box = document.querySelector('footer div[contenteditable="true"][data-lexical-editor="true"], footer div[contenteditable="true"]');
+      return box ? String(box.innerText || box.textContent || '').trim().length : 0;
+    });
+    sentOk = left === 0;
+    if (!sentOk) throw new Error('الكومبوزر لسه فيه نص بعد Enter');
+  } catch (error) {
+    await logError('send.ui', error);
   }
-  await logEvent('reply.parts', { parts: parts.length, typingMs: Math.round(typingMs) });
+  if (!sentOk) {
+    via = 'api-fallback';
+    try {
+      const sent = typeof message?.reply === 'function' ? await message.reply(text) : await waClient.sendMessage(chat.id._serialized, text);
+      if (sent?.id?.id) sentIds.add(String(sent.id.id));
+      sentOk = true;
+    } catch (error) {
+      await logError('send.api', error);
+    }
+  }
   lastSelfSendAt = Date.now();
-  if (sent?.id?.id) sentIds.add(String(sent.id.id));
-  return { ok: true, sent: true, parts: parts.length, typingMs: Math.round(typingMs) };
+  await logEvent('send.via', { via, quoted: composed.quoted === true, ok: sentOk });
+  if (!sentOk) throw new Error('مقدرتش أبعت الرد من الواجهة ولا من الـAPI.');
+  return { ok: true, sent: true, via, quoted: composed.quoted === true };
 }
 
 async function handleIncoming(message, origin = 'message') {
@@ -832,6 +867,7 @@ async function handleIncoming(message, origin = 'message') {
     const mine = await isOwnMention(message, identity, config);
     if (!monitorEnabled) {
       await logEvent('message.skip', { reason: 'monitor-off', chat: chatName, ownMention: mine });
+      if (mine) await noteAttention({ chat: chatName, chatId, body: String(message.body || ''), reason: 'monitor-off' });
       if (mine) emit(`في منشن في ${chatName || 'جروب'} بس الرصد متوقف. اضغط «ابدأ الرصد».`);
       return;
     }
@@ -857,6 +893,7 @@ async function handleIncoming(message, origin = 'message') {
     const behavior = behaviorOf(config);
     if (savingsOf(config).trivialSkip && instructionsLib.isTrivial(message.body)) {
       await logEvent('message.skip', { chat: chatName, reason: 'trivial', llmCalled: false });
+      await noteAttention({ chat: chatName, chatId, body: String(message.body || ''), reason: 'trivial' });
       await logEvent('llm.called', { called: false, reason: 'trivial' });
       await logEvent('savings', { directFact: false, trivialSkip: true, cacheHit: false, ruleIntent: savingsOf(config).ruleIntent, shortContext: savingsOf(config).shortContext });
       return;
@@ -871,12 +908,13 @@ async function handleIncoming(message, origin = 'message') {
 }
 
 async function processJob(job) {
-  const { chat, chatName, message, config, behavior } = job;
+  const { chat, chatId, chatName, message, config, behavior } = job;
   currentJob = { chatName, enteredAt: job.enteredAt, startedAt: Date.now() };
   await logEvent('queue.start', { chat: chatName, waitedMs: Date.now() - job.enteredAt });
   try {
     if (savingsOf(config).trivialSkip && instructionsLib.isTrivial(message.body)) {
       await logEvent('message.skip', { chat: chatName, reason: 'trivial', llmCalled: false });
+      await noteAttention({ chat: chatName, chatId, body: String(message.body || ''), reason: 'trivial' });
       await logEvent('llm.called', { called: false, reason: 'trivial' });
       await logEvent('savings', { directFact: false, trivialSkip: true, cacheHit: false, ruleIntent: savingsOf(config).ruleIntent, shortContext: savingsOf(config).shortContext });
       return;
@@ -884,6 +922,7 @@ async function processJob(job) {
     const ageMinutes = message.timestamp ? (Date.now() / 1000 - Number(message.timestamp)) / 60 : 0;
     if (ageMinutes > behavior.staleAfterMinutes) {
       await logEvent('message.skip', { chat: chatName, reason: 'stale', ageMinutes: Math.round(ageMinutes) });
+      await noteAttention({ chat: chatName, chatId, body: String(message.body || ''), reason: 'stale' });
       return;
     }
     const nowMs = Date.now();
@@ -893,11 +932,13 @@ async function processJob(job) {
     if (perHour >= behavior.maxPerHour || perDay >= behavior.maxPerDay) {
       restUntil = nowMs + behavior.restMinutes * 60000;
       await logEvent('reply.rate_limited', { perHour, perDay, restMinutes: behavior.restMinutes });
+      await noteAttention({ chat: chatName, chatId, body: String(message.body || ''), reason: 'rate-limit' });
       emit(`وصلت لحد الردود (${perHour} في الساعة). هرتاح ${behavior.restMinutes} دقيقة.`);
       return;
     }
     if (Math.random() < behavior.skipRate) {
       await logEvent('reply.skipped', { chat: chatName, reason: 'random', skipRate: behavior.skipRate });
+      await noteAttention({ chat: chatName, chatId, body: String(message.body || ''), reason: 'random-skip' });
       emit(`سكت على منشن في ${chatName} (تخطي عشوائي ${Math.round(behavior.skipRate * 100)}%).`);
       return;
     }
@@ -908,6 +949,7 @@ async function processJob(job) {
     if (blocked.some(value => normalizeDigits(value) ? senderDigits.includes(normalizeDigits(value)) : String(message.author).includes(value))) {
       emit(`تخطيت رسالة في ${chat.name} حسب قائمة المنع.`);
       await logEvent('message.skip', { chat: chat.name, reason: 'blocked', author: message.author });
+      await noteAttention({ chat: chat.name, chatId, body: String(message.body || ''), reason: 'blocked' });
       return;
     }
     emit(`منشن في ${chat.name}؛ هستنى ${Math.round(replyDelay / 1000)} ثانية قبل ما أبدأ.`);
@@ -921,6 +963,7 @@ async function processJob(job) {
     try { plan = await composeReply(config, String(message.body || ''), context, chat.name); }
     catch (error) { await logError('reply.failed', error); emit(`تعذر تجهيز الرد: ${error.message}`); return; }
     await logEvent('reply.received', { chat: chat.name, length: plan.text.length, intent: plan.intent, fallback: plan.fallback === true });
+    if (plan.fallback) await noteAttention({ chat: chat.name, chatId, body: String(message.body || ''), reason: 'fallback' });
     const draft = instructionsLib.appendDraft(app.getPath('userData'), { chat: chat.name, chatId: String(message.from || ''), intent: plan.intent, fallback: plan.fallback === true, incoming: String(message.body || '').slice(0, 500), original: plan.text });
     const result = await deliverReply(chat, message, plan.text, config.autoSend === true, behavior);
     replyTimes.push(Date.now());
@@ -933,6 +976,7 @@ async function processJob(job) {
     // message, and never send anything to the group.
     await logEvent('reply.error', { chat: chatName, message: String(error?.message || error), stack: String(error?.stack || '').slice(0, 1200) });
     await logEvent('message.skip', { chat: chatName, reason: 'error', error: String(error?.message || error) });
+    await noteAttention({ chat: chatName, chatId, body: String(message.body || ''), reason: 'error', error: String(error?.message || error) });
     emit(`حصل خطأ وأنا بجهز الرد في ${chatName}، فتخطيت الرسالة من غير ما أبعت حاجة. التفاصيل في اللوج.`);
   } finally {
     currentJob = null;
@@ -977,6 +1021,23 @@ ipcMain.handle('whatsapp:identity', async () => detectIdentity());
 ipcMain.handle('ai:test', (_event, config) => testApi(config));
 ipcMain.handle('monitor:status', () => ({ active: monitorEnabled, ready: waReady }));
 ipcMain.handle('queue:status', () => queueStatus());
+ipcMain.handle('attention:list', async () => {
+  const rows = await readAttention();
+  return rows.filter(row => !row.resolved).slice(-200).reverse();
+});
+ipcMain.handle('attention:resolve', async (_event, at, action) => {
+  const rows = await readAttention();
+  const next = rows.map(row => (row.at === at ? { ...row, resolved: true, resolution: action } : row));
+  await fs.writeFile(attentionPath(), next.map(item => JSON.stringify(item)).join('\n') + '\n', 'utf8');
+  await logEvent('attention.resolve', { at, action });
+  return { ok: true };
+});
+ipcMain.handle('attention:open', async (_event, chatId) => {
+  const chat = waClient ? await waClient.getChatById(chatId).catch(() => null) : null;
+  if (!chat) return { ok: false, error: 'المحادثة مش موجودة.' };
+  const opened = await openChatFor(chat);
+  return { ok: opened.ok, error: opened.ok ? '' : 'مقدرتش أفتح المحادثة.' };
+});
 ipcMain.handle('logs:path', () => ({ dir: logDirPath(), file: logFilePath() }));
 ipcMain.handle('instructions:load', () => {
   const loaded = instructionsLib.load(app.getPath('userData'));
