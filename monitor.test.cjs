@@ -297,3 +297,12 @@ test('the account identity is resolved and logged at connect time, with no hard 
   const source = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
   assert.equal(/201014888600|201063706100|176295975637044/.test(source), false, 'no account id is hard coded in main.cjs');
 });
+
+test('every file main.cjs requires at runtime is listed in the electron-builder files', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+  const source = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
+  const required = [...source.matchAll(/require\(['"](\.[^'"]+)['"]\)/g)].map(match => match[1].replace(/^\.\//, ''));
+  assert.ok(required.includes('instructions.cjs'), 'the test sees the local require');
+  const listed = pkg.build.files;
+  for (const name of required) assert.ok(listed.includes(name), `${name} must be in build.files so the packaged app can load it`);
+});
