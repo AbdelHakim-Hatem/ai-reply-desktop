@@ -60,8 +60,22 @@ class FakeClient extends EventEmitter {
     super();
     this.info = { pushname: 'AbdelHakim', wid: { user: '201014888600', _serialized: '201014888600@c.us' } };
     this.puppeteer = { page: { evaluate: async () => ({ ok: true, sent: false }) } };
+    this.pupPage = {
+      url: () => 'https://web.whatsapp.com/',
+      on: () => {},
+      reload: async () => {},
+      evaluate: async () => ({ x: 0, y: 0, width: 260, height: 260 }),
+      screenshot: async () => 'ZmFrZQ=='
+    };
   }
-  async initialize() { setImmediate(() => this.emit('ready')); }
+  async initialize() {
+    setImmediate(() => {
+      this.emit('loading_screen', 100, 'Loading');
+      this.emit('qr');
+      this.emit('ready');
+    });
+  }
+  async destroy() {}
   async getChats() { return fakeChats; }
   async sendMessage(id, text) { sentMessages.push({ id, text }); }
 }

@@ -137,19 +137,54 @@ async function testApi(config) {
 let waClient = null;
 let waReady = false;
 let monitorEnabled = false;
+let qrWatchdog = null;
+let pageProbe = null;
+let pageProbeStop = null;
+let waState = { phase: 'idle', detail: '', error: '', loading: null, browser: '', cache: '', attempt: 0, startedAt: 0, qrAt: 0, qrImage: '' };
+// Each attempt is a different theory about why the QR never showed. The last
+// one falls back to the browser Puppeteer ships with.
+const WA_ATTEMPTS = [
+  { browser: 'system', wipe: false, why: 'system Chrome/Edge with a live WhatsApp Web version' },
+  { browser: 'system', wipe: true, why: 'clean session and cache' },
+  { browser: 'bundled', wipe: true, why: 'Puppeteer bundled browser' }
+];
 
+function waPage() { return waClient?.pupPage || waClient?.puppeteer?.page || null; }
+
+function waStatus() {
+  const info = waInfo();
+  return { ...waState, ready: waReady, monitor: monitorEnabled, name: info.name, phone: info.phone };
+}
+
+function emitWa(patch = {}) {
+  waState = { ...waState, ...patch };
+  if (mainWindow) mainWindow.webContents.send('wa:status', waStatus());
+  const line = waState.error || waState.detail;
+  if (line) emit(line);
+}
+
+// Where Chrome/Edge might live. The packaged app has no bundled browser, so a
+// real one on the machine is the only reliable path; Edge ships with Windows.
 function browserCandidates() {
-  return [
-    process.env.AI_REPLY_BROWSER_PATH,
+  const env = process.env;
+  const paths = [
+    env.AI_REPLY_BROWSER_PATH,
+    env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    env.PROGRAMFILES && path.join(env.PROGRAMFILES, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    env['PROGRAMFILES(X86)'] && path.join(env['PROGRAMFILES(X86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    env.PROGRAMFILES && path.join(env.PROGRAMFILES, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    env['PROGRAMFILES(X86)'] && path.join(env['PROGRAMFILES(X86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  ].filter(Boolean);
+  ];
+  return [...new Set(paths.filter(Boolean))];
 }
 
 function findBrowser() {
@@ -157,6 +192,31 @@ function findBrowser() {
     try { if (fsSync.existsSync(candidate)) return candidate; } catch {}
   }
   return undefined;
+}
+
+// A cached WhatsApp Web build goes stale and leaves the page hanging before the
+// QR ever renders. 'none' lets the library read the live version; the other two
+// modes stay available through AI_REPLY_WEB_VERSION_CACHE.
+function webVersionCache() {
+  const mode = String(process.env.AI_REPLY_WEB_VERSION_CACHE || 'none').toLowerCase();
+  if (mode === 'local') return { type: 'local' };
+  if (mode === 'remote') return { type: 'remote', remotePath: 'https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/{version}.html' };
+  return { type: 'none' };
+}
+
+function cacheDir() { return path.join(app.getPath('userData'), '.wwebjs_cache'); }
+function authDir() { return path.join(app.getPath('userData'), 'wwebjs-auth'); }
+
+async function removeDir(target) { await fs.rm(target, { recursive: true, force: true }).catch(() => {}); }
+
+async function clearCache() {
+  await removeDir(cacheDir());
+  await removeDir(path.join(process.cwd(), '.wwebjs_cache'));
+}
+
+async function resetSession() {
+  await removeDir(authDir());
+  await clearCache();
 }
 
 function waInfo() {
@@ -169,13 +229,99 @@ function waInfo() {
   };
 }
 
-async function startWhatsApp() {
+function armQrWatchdog() {
+  clearTimeout(qrWatchdog);
+  qrWatchdog = setTimeout(async () => {
+    if (waReady || waState.phase === 'ready' || waState.phase === 'authenticated') return;
+    if (waState.phase === 'waiting_qr' && Date.now() - waState.qrAt < 30000) return;
+    const attempt = waState.attempt;
+    await logEvent('qr.timeout', { attempt, phase: waState.phase, loading: waState.loading, browser: waState.browser, cache: waState.cache });
+    const next = attempt + 1;
+    if (next >= WA_ATTEMPTS.length) {
+      const reason = waState.browser === 'puppeteer default'
+        ? 'مفيش متصفح متاح للتطبيق (نزّل Chrome أو Edge)'
+        : 'واتساب ويب مش بيكمل التحميل في النافذة';
+      emitWa({ phase: 'failed', error: `كود QR مظهرش بعد ${WA_ATTEMPTS.length} محاولات. السبب المحتمل: ${reason}. ابعت ملف اللوج: ${logFilePath()}` });
+      return;
+    }
+    const plan = WA_ATTEMPTS[next];
+    emitWa({ phase: 'recovering', attempt: next, qrImage: '', detail: `كود QR مظهرش في 30 ثانية. محاولة ${next + 1}/${WA_ATTEMPTS.length}: ${plan.why}…` });
+    await restartWhatsApp({ plan });
+  }, 30000);
+  qrWatchdog.unref?.();
+}
+
+async function captureQr() {
+  const page = waPage();
+  if (!page) return;
+  try {
+    const box = await page.evaluate(() => {
+      const node = document.querySelector('canvas[aria-label], canvas, div[data-ref]');
+      if (!node) return null;
+      const rect = node.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      return { x: Math.max(0, rect.x - 8), y: Math.max(0, rect.y - 8), width: rect.width + 16, height: rect.height + 16 };
+    });
+    if (!box) { await logEvent('qr.capture', { ok: false, reason: 'no-canvas' }); return; }
+    const shot = await page.screenshot({ clip: box, encoding: 'base64' });
+    emitWa({ qrImage: `data:image/png;base64,${shot}` });
+    await logEvent('qr.capture', { ok: true, width: Math.round(box.width), height: Math.round(box.height) });
+  } catch (error) { await logError('qr.capture', error); }
+}
+
+async function stopWhatsApp() {
+  clearTimeout(qrWatchdog); qrWatchdog = null;
+  if (pageProbe) { clearInterval(pageProbe); pageProbe = null; }
+  if (pageProbeStop) { clearTimeout(pageProbeStop); pageProbeStop = null; }
+  const client = waClient;
+  waClient = null;
+  waReady = false;
+  if (!client) return;
+  await Promise.race([
+    Promise.resolve().then(() => client.destroy()).catch(error => logError('wa.destroy', error)),
+    wait(8000)
+  ]);
+  await logEvent('wa.destroy');
+}
+
+// Page-level errors are the only place a broken WhatsApp Web load shows itself.
+function watchPage() {
+  if (pageProbe) clearInterval(pageProbe);
+  if (pageProbeStop) clearTimeout(pageProbeStop);
+  pageProbe = setInterval(() => {
+    const page = waClient?.pupPage;
+    if (!page) return;
+    clearInterval(pageProbe); pageProbe = null;
+    if (page.__aiReplyWired) return;
+    page.__aiReplyWired = true;
+    try {
+      page.on('pageerror', error => { void logError('page.error', error); });
+      page.on('requestfailed', request => { void logEvent('page.requestfailed', { url: String(request.url()).slice(0, 200), error: request.failure()?.errorText || '' }); });
+      page.on('console', message => { if (message.type() === 'error') void logEvent('page.console', { text: String(message.text()).slice(0, 300) }); });
+      void logEvent('page.wired', { url: page.url() });
+    } catch (error) { void logError('page.wire', error); }
+  }, 700);
+  pageProbe.unref?.();
+  pageProbeStop = setTimeout(() => { if (pageProbe) { clearInterval(pageProbe); pageProbe = null; } }, 45000);
+  pageProbeStop.unref?.();
+}
+
+async function startWhatsApp({ plan } = {}) {
   if (waClient) return waInfo();
   const { Client, LocalAuth } = require('whatsapp-web.js');
-  const executablePath = findBrowser();
-  await logEvent('wa.start', { executablePath: executablePath || 'puppeteer default', authPath: path.join(app.getPath('userData'), 'wwebjs-auth') });
+  const attempt = plan || WA_ATTEMPTS[0];
+  const attemptIndex = Math.max(0, WA_ATTEMPTS.indexOf(attempt));
+  if (attempt.wipe) await resetSession(); else await clearCache();
+  const executablePath = attempt.browser === 'bundled' ? undefined : findBrowser();
+  const cache = webVersionCache();
+  emitWa({
+    phase: 'starting', error: '', detail: 'بفتح نافذة واتساب…', loading: null, qrAt: 0, qrImage: '',
+    browser: executablePath || 'puppeteer default', cache: cache.type, attempt: attemptIndex, startedAt: Date.now()
+  });
+  await logEvent('wa.start', { executablePath: executablePath || 'puppeteer default', cache: cache.type, authPath: authDir(), wipe: attempt.wipe, attempt: attemptIndex, version: app.getVersion() });
   waClient = new Client({
-    authStrategy: new LocalAuth({ dataPath: path.join(app.getPath('userData'), 'wwebjs-auth') }),
+    authStrategy: new LocalAuth({ dataPath: authDir() }),
+    webVersionCache: cache,
     puppeteer: {
       headless: false,
       executablePath,
@@ -183,16 +329,41 @@ async function startWhatsApp() {
       args: ['--no-sandbox', '--disable-dev-shm-usage', '--start-maximized']
     }
   });
-  waClient.on('qr', () => { emit('نافذة واتساب اتفتحت. لو طلب كود، امسحه من تليفونك.'); void logEvent('wa.qr'); });
-  waClient.on('authenticated', () => { emit('تم تسجيل الدخول على واتساب.'); void logEvent('wa.authenticated'); });
-  waClient.on('ready', () => { waReady = true; emit('واتساب جاهز والرصد يقدر يبدأ.'); void logEvent('wa.ready', waInfo()); });
-  waClient.on('disconnected', reason => { waReady = false; monitorEnabled = false; emit(`اتفصل واتساب: ${reason}`); void logEvent('wa.disconnected', { reason }); });
-  waClient.on('auth_failure', message => { waReady = false; emit(`فشل تسجيل الدخول: ${message}`); void logError('wa.auth', new Error(String(message))); });
-  waClient.on('error', error => { void logError('wa.error', error); });
+  waClient.on('loading_screen', (percent, message) => {
+    emitWa({ phase: 'loading', loading: percent, detail: `بيفتح واتساب ويب… ${percent}%` });
+    void logEvent('wa.loading', { percent, message: String(message || '').slice(0, 120) });
+  });
+  waClient.on('qr', () => {
+    emitWa({ phase: 'waiting_qr', qrAt: Date.now(), loading: 100, detail: 'نافذة واتساب اتفتحت. امسح كود QR من تليفونك.' });
+    void logEvent('qr.received', { attempt: waState.attempt });
+    setTimeout(() => { void captureQr(); }, 800).unref?.();
+  });
+  waClient.on('authenticated', () => { emitWa({ phase: 'authenticated', qrImage: '', detail: 'تم تسجيل الدخول على واتساب.' }); void logEvent('wa.authenticated'); });
+  waClient.on('ready', () => { waReady = true; clearTimeout(qrWatchdog); qrWatchdog = null; emitWa({ phase: 'ready', qrImage: '', detail: 'واتساب جاهز والرصد يقدر يبدأ.' }); void logEvent('wa.ready', waInfo()); });
+  waClient.on('disconnected', reason => { waReady = false; monitorEnabled = false; emitWa({ phase: 'disconnected', error: `اتفصل واتساب: ${reason}` }); void logEvent('wa.disconnected', { reason: String(reason) }); });
+  waClient.on('auth_failure', message => { waReady = false; emitWa({ phase: 'failed', error: `فشل تسجيل الدخول: ${message}` }); void logError('wa.auth', new Error(String(message))); });
+  waClient.on('error', error => { emitWa({ error: `خطأ من واتساب: ${error?.message || error}` }); void logError('client.error', error); });
   waClient.on('message', message => { void handleIncoming(message); });
-  emit('بفتح نافذة واتساب…');
-  await waClient.initialize();
+  armQrWatchdog();
+  watchPage();
+  try {
+    await waClient.initialize();
+  } catch (error) {
+    clearTimeout(qrWatchdog); qrWatchdog = null;
+    await logError('wa.initialize', error);
+    const hint = /could not find|failed to launch|spawn|enoent/i.test(String(error?.message || ''))
+      ? ' التطبيق مش لاقي متصفح. نزّل Chrome أو Edge، أو حدّد مساره في AI_REPLY_BROWSER_PATH.'
+      : '';
+    emitWa({ phase: 'failed', error: `تعذر فتح واتساب: ${error?.message || error}.${hint}` });
+    await stopWhatsApp();
+    throw new Error(`تعذر فتح واتساب: ${error?.message || error}.${hint}`);
+  }
   return waInfo();
+}
+
+async function restartWhatsApp({ plan } = {}) {
+  await stopWhatsApp();
+  return startWhatsApp({ plan });
 }
 
 async function scanGroups() {
@@ -228,7 +399,7 @@ async function recentContext(chat, limit = 8) {
 }
 
 async function typeDraft(text) {
-  const page = waClient?.puppeteer?.page;
+  const page = waPage();
   if (!page) return { ok: false, error: 'نافذة واتساب مش مفتوحة.' };
   try {
     return await page.evaluate(async value => {
@@ -295,7 +466,10 @@ async function handleIncoming(message) {
 ipcMain.handle('config:load', async () => { const config = await readConfig(); if (sessionApiKey) config.apiKey = sessionApiKey; return { ...config, providers }; });
 ipcMain.handle('config:save', (_event, config) => saveConfig(config));
 ipcMain.handle('whatsapp:open', async () => startWhatsApp());
-ipcMain.handle('whatsapp:reload', async () => { if (!waClient) return startWhatsApp(); const page = waClient.puppeteer?.page; if (page) await page.reload(); return waInfo(); });
+ipcMain.handle('whatsapp:reload', async () => { if (!waClient) return startWhatsApp(); const page = waPage(); if (page) await page.reload(); return waInfo(); });
+ipcMain.handle('whatsapp:reset', async () => { await resetSession(); await logEvent('wa.session.reset'); return { ok: true }; });
+ipcMain.handle('whatsapp:restart', async () => restartWhatsApp({ plan: WA_ATTEMPTS[0] }));
+ipcMain.handle('whatsapp:status', () => waStatus());
 ipcMain.handle('whatsapp:scan', async () => scanGroups());
 ipcMain.handle('whatsapp:identity', async () => detectIdentity());
 ipcMain.handle('ai:test', (_event, config) => testApi(config));

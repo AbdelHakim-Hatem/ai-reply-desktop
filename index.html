@@ -49,6 +49,24 @@
           </div>
         </header>
 
+        <div class="card" id="waCard">
+          <div class="status-row">
+            <div class="status-text">
+              <span class="label">حالة واتساب</span>
+              <p id="waState" class="status" role="status">واتساب مقفول. اضغط «فتح واتساب».</p>
+              <p id="waError" class="status status-error" role="alert" hidden></p>
+            </div>
+            <div class="wa-actions">
+              <button id="restartQr" class="button button-outline">إعادة تحميل QR</button>
+              <button id="resetSession" class="button button-ghost">مسح الجلسة</button>
+            </div>
+          </div>
+          <div id="qrBox" class="qr-box" hidden>
+            <img id="qrImage" alt="كود QR لتسجيل الدخول على واتساب" width="260" height="260" />
+            <p class="muted">امسح الكود من واتساب على تليفونك: الإعدادات ← الأجهزة المرتبطة.</p>
+          </div>
+        </div>
+
         <div class="card">
           <div class="status-row">
             <div class="status-text">
