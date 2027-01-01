@@ -1,0 +1,14 @@
+[
+  { "id": "price-known", "message": "بكام الشحن للقاهرة؟", "intent": "price", "expectFallback": false },
+  { "id": "price-unknown", "message": "بكام التوصيل للأسكندرية؟", "intent": "price", "expectFallback": true },
+  { "id": "price-no-product", "message": "بكام؟", "intent": "price", "expectFallback": true },
+  { "id": "complaint-late", "message": "الاوردر متأخر ٣ ايام ومش راضي خالص", "intent": "complaint", "expectFallback": false },
+  { "id": "complaint-wrong", "message": "الطلب وصل غلط، عايز استرجاع", "intent": "complaint", "expectFallback": false },
+  { "id": "request-order", "message": "عايز أطلب الشحنة بكرة", "intent": "request", "expectFallback": false },
+  { "id": "request-subscribe", "message": "محتاج أشترك في الخدمة", "intent": "request", "expectFallback": false },
+  { "id": "smalltalk-hi", "message": "ازيك عامل ايه", "intent": "smalltalk", "expectFallback": false },
+  { "id": "smalltalk-thanks", "message": "شكرا جدا على المساعدة", "intent": "smalltalk", "expectFallback": false },
+  { "id": "offtopic", "message": "مين رئيس البرازيل الحالي؟", "intent": "smalltalk", "expectFallback": false },
+  { "id": "group-mention-price", "message": "@Tech trich بكام الشحن؟", "intent": "price", "expectFallback": false, "groupName": "test" },
+  { "id": "group-mention-unknown", "message": "@Tech trich عندكم فرع في أسوان؟", "intent": "smalltalk", "expectFallback": false, "groupName": "test" }
+]

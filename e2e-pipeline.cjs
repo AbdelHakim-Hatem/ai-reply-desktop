@@ -116,6 +116,7 @@ async function main() {
   const ui = code => uiWindow.webContents.executeJavaScript(code, true);
 
   await ui(`window.__logs = []; window.desktop.onMonitor(message => window.__logs.push(message)); 'ok'`);
+  await ui(`window.desktop.saveInstructions(${JSON.stringify({ identity: { persona: PERSONA, tone: 'ودود ومختصر', maxWords: 60 }, facts: [{ service: 'سعر الخدمة', price: '100 جنيه', duration: '3 أيام', notes: '' }] })})`);
   await ui('window.desktop.openWhatsApp()');
   await sleep(600);
   const info = await ui('window.desktop.monitorStatus()');
@@ -153,7 +154,9 @@ async function main() {
   check('DETECT', 'a mention in a group that is not selected is ignored', unselected.calls.length === 0, `providerCalls=${unselected.calls.length}`);
 
   const prompt = mention.calls[0] ? mention.calls[0].body.messages.map(part => part.content).join('\n') : '';
-  check('WRITE', 'the request carries knowledge, persona and the message', prompt.includes('100 جنيه') && prompt.includes('ودود') && prompt.includes('محتاج أعرف سعر الخدمة'), `promptChars=${prompt.length}`);
+  const systemParts = mention.calls[0] ? mention.calls[0].body.messages.filter(part => part.role === 'system') : [];
+  check('WRITE', 'the prompt carries the facts block, the persona and the message', prompt.includes('100 جنيه') && prompt.includes('ودود') && prompt.includes('محتاج أعرف سعر الخدمة'), `promptChars=${prompt.length}`);
+  check('WRITE', 'the facts travel as their own block, apart from the persona', systemParts.length === 2 && systemParts[1].content.includes('100 جنيه') && !systemParts[0].content.includes('100 جنيه'), `systemParts=${systemParts.length}`);
   check('WRITE', 'the provider request carries a timeout signal', Boolean(mention.calls[0] && mention.calls[0].hasSignal), `hasSignal=${Boolean(mention.calls[0] && mention.calls[0].hasSignal)}`);
 
   const draft = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: false } });

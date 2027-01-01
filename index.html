@@ -28,6 +28,9 @@
         <button class="tab" id="tabButton-settings" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">
           <span>إعدادات AI</span><small>المزود والمفتاح</small>
         </button>
+        <button class="tab" id="tabButton-instructions" role="tab" aria-selected="false" aria-controls="tab-instructions" data-tab="instructions">
+          <span>تعليمات الذكاء</span><small>النبرة والحقائق والممنوعات</small>
+        </button>
       </nav>
 
       <div class="sidebar-foot">
@@ -196,6 +199,79 @@
           <span id="saveStatus" class="status" role="status"></span>
         </div>
       </section>
+      <section id="tab-instructions" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-instructions" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>تعليمات الذكاء</h1>
+            <p>كل اللي بيوجّه الردود هنا، بيتحفظ في ملف جوه بيانات التطبيق، وبيسري على الرسالة الجاية من غير build.</p>
+          </div>
+          <div class="state"><small id="insPath" class="muted">…</small></div>
+        </header>
+
+        <nav class="ins-tabs" role="tablist">
+          <button class="ins-tab active" data-ins="tone" type="button">النبرة</button>
+          <button class="ins-tab" data-ins="facts" type="button">الحقائق</button>
+          <button class="ins-tab" data-ins="forbidden" type="button">الممنوعات</button>
+          <button class="ins-tab" data-ins="examples" type="button">الأمثلة</button>
+          <button class="ins-tab" data-ins="drafts" type="button">سجل المسودات</button>
+        </nav>
+
+        <div class="card ins-panel" data-ins-panel="tone">
+          <div class="card-head"><h2>الهوية والنبرة</h2><span class="muted">مين بيكلم الناس وإزاي</span></div>
+          <label class="field"><span>الشخصية</span><textarea id="insPersona" rows="5"></textarea></label>
+          <div class="inline-fields">
+            <label class="field"><span>الأسلوب</span><input id="insTone" /></label>
+            <label class="field"><span>أقصى طول (كلمات)</span><input id="insMaxWords" type="number" min="10" max="200" /></label>
+          </div>
+        </div>
+
+        <div class="card ins-panel" data-ins-panel="facts" hidden>
+          <div class="card-head"><h2>الحقائق</h2><span class="muted">صف لكل خدمة: الخدمة، السعر، المدة، ملاحظات</span></div>
+          <div class="fact-head"><span>الخدمة</span><span>السعر</span><span>المدة</span><span>ملاحظات</span><span></span></div>
+          <div id="factRows" class="fact-rows"></div>
+          <button id="addFact" class="button button-outline" type="button">إضافة صف</button>
+        </div>
+
+        <div class="card ins-panel" data-ins-panel="forbidden" hidden>
+          <div class="card-head"><h2>الممنوعات</h2><span class="muted">سطر لكل منع</span></div>
+          <label class="field"><textarea id="insForbidden" rows="6"></textarea></label>
+        </div>
+
+        <div class="card ins-panel" data-ins-panel="examples" hidden>
+          <div class="card-head"><h2>أمثلة معتمدة</h2><span class="muted">الصق سؤال والرد اللي ترضى عنه</span></div>
+          <div class="inline-fields">
+            <input id="insExampleMessage" placeholder="الرسالة" />
+            <input id="insExampleReply" placeholder="الرد" />
+            <button id="insAddExample" class="button button-outline" type="button">إضافة</button>
+          </div>
+          <ul id="insExampleList" class="example-list"></ul>
+        </div>
+
+        <div class="card ins-panel" data-ins-panel="drafts" hidden>
+          <div class="status-row">
+            <div class="status-text">
+              <span class="label">سجل المسودات</span>
+              <p id="draftsSummary" class="muted">لسه مفيش مسودات.</p>
+            </div>
+            <div class="wa-actions">
+              <button id="insExport" class="button button-outline">تصدير</button>
+              <button id="insOpenExports" class="button button-ghost">فتح مجلد التصدير</button>
+            </div>
+          </div>
+          <ul id="draftsList" class="draft-list"></ul>
+        </div>
+
+        <div class="card">
+          <div class="status-row">
+            <div class="status-text"><p id="insStatus" class="status" role="status"></p></div>
+            <div class="wa-actions">
+              <button id="insSave" class="button button-primary">حفظ</button>
+              <button id="insReset" class="button button-ghost">استرجاع الافتراضي</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
     </main>
   </div>
   <script src="renderer.js"></script>

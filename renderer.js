@@ -100,6 +100,7 @@ async function load() {
   $('provider').value = config.provider || 'groq'; renderModels($('provider').value, config.model);
   knownChats = (config.selectedGroups || []).map(name => ({ name, groupHint: true })); renderGroups();
   try { const paths = await window.desktop.logPath(); $('logPath').textContent = paths.file; $('logPath').title = paths.dir; } catch {}
+  void loadInstructions();
   monitorActive = (await window.desktop.monitorStatus()).active;
   $('toggleMonitor').textContent = monitorActive ? 'إيقاف الرصد' : 'ابدأ الرصد';
   setStatus('monitorStatus', monitorActive ? 'الرصد شغال على واتساب.' : 'الرصد متوقف.');
@@ -227,3 +228,121 @@ load().catch(error => setStatus('saveStatus', `تعذر تحميل الإعدا�
 
 window.desktop.onWaStatus(renderWaStatus);
 window.desktop.waStatus().then(renderWaStatus).catch(() => {});
+
+// ---------------------------------------------------------------- instructions
+let instructionState = null;
+let exampleDrafts = [];
+let factRows = [];
+
+function setInsTab(name) {
+  document.querySelectorAll('.ins-tab').forEach(button => button.classList.toggle('active', button.dataset.ins === name));
+  document.querySelectorAll('[data-ins-panel]').forEach(panel => { panel.hidden = panel.dataset.insPanel !== name; });
+  if (name === 'drafts') void loadDrafts();
+}
+function renderFacts() {
+  const root = $('factRows'); root.replaceChildren();
+  factRows.forEach((row, index) => {
+    const wrapper = document.createElement('div'); wrapper.className = 'fact-row';
+    const fields = [['service', 'الخدمة'], ['price', 'السعر'], ['duration', 'المدة'], ['notes', 'ملاحظات']];
+    for (const [key, label] of fields) {
+      const input = document.createElement('input');
+      input.value = row[key] || ''; input.placeholder = label; input.dataset.key = key;
+      input.addEventListener('input', () => { factRows[index][key] = input.value; });
+      wrapper.append(input);
+    }
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'حذف';
+    remove.addEventListener('click', () => { factRows.splice(index, 1); renderFacts(); });
+    wrapper.append(remove); root.append(wrapper);
+  });
+}
+function renderExamples() {
+  const list = $('insExampleList'); list.replaceChildren();
+  if (!exampleDrafts.length) { const empty = document.createElement('li'); empty.textContent = 'مفيش أمثلة لسه.'; list.append(empty); return; }
+  exampleDrafts.forEach((item, index) => {
+    const row = document.createElement('li');
+    const text = document.createElement('span'); text.textContent = `${item.message} → ${item.reply}`;
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'حذف';
+    remove.addEventListener('click', () => { exampleDrafts.splice(index, 1); renderExamples(); });
+    row.append(text, remove); list.append(row);
+  });
+}
+async function loadDrafts() {
+  try {
+    const rows = await window.desktop.listDrafts();
+    const list = $('draftsList'); list.replaceChildren();
+    const edited = rows.filter(row => row.edited).length;
+    setStatus('draftsSummary', rows.length ? `${rows.length} مسودة، منهم ${edited} معدّلة.` : 'لسه مفيش مسودات.');
+    for (const row of rows) {
+      const item = document.createElement('li');
+      const meta = document.createElement('span'); meta.className = 'meta';
+      meta.textContent = `${new Date(row.at).toLocaleString('ar-EG')} · ${row.chat || row.chatId || ''} · ${row.intent || ''}${row.fallback ? ' · هتأكد وأرد عليك' : ''}`;
+      const body = document.createElement('span');
+      body.textContent = row.edited ? `الأصل: ${row.original}` : row.original;
+      item.append(meta, body);
+      if (row.edited) { const change = document.createElement('span'); change.className = 'edited'; change.textContent = `بعد التعديل: ${row.edited_text}`; item.append(change); }
+      list.append(item);
+    }
+  } catch (error) { setStatus('draftsSummary', `تعذر تحميل السجل: ${error.message}`); }
+}
+function renderInstructions(payload) {
+  instructionState = payload.instructions;
+  exampleDrafts = [...(payload.instructions.examples || [])];
+  factRows = (payload.instructions.facts || []).map(row => ({ service: row.service || '', price: row.price || '', duration: row.duration || '', notes: row.notes || '' }));
+  $('insPersona').value = payload.instructions.identity.persona;
+  $('insTone').value = payload.instructions.identity.tone || '';
+  $('insMaxWords').value = payload.instructions.identity.maxWords;
+  $('insForbidden').value = (payload.instructions.forbidden || []).join('\n');
+  $('insPath').textContent = payload.path || '';
+  $('insPath').title = payload.path || '';
+  renderFacts(); renderExamples();
+}
+async function loadInstructions() {
+  try { renderInstructions(await window.desktop.loadInstructions()); setStatus('insStatus', 'التعليمات اتحملت من الملف.'); }
+  catch (error) { setStatus('insStatus', `تعذر تحميل التعليمات: ${error.message}`); }
+}
+function collectInstructions() {
+  return {
+    ...instructionState,
+    identity: { ...instructionState.identity, persona: $('insPersona').value, tone: $('insTone').value, maxWords: Number($('insMaxWords').value) || 60 },
+    facts: factRows.map(row => ({ service: row.service.trim(), price: row.price.trim(), duration: row.duration.trim(), notes: row.notes.trim() })).filter(row => row.service),
+    forbidden: $('insForbidden').value.split('\n').map(line => line.trim()).filter(Boolean),
+    examples: exampleDrafts
+  };
+}
+document.querySelectorAll('.ins-tab').forEach(button => button.addEventListener('click', () => setInsTab(button.dataset.ins)));
+$('addFact').addEventListener('click', () => { factRows.push({ service: '', price: '', duration: '', notes: '' }); renderFacts(); });
+$('insAddExample').addEventListener('click', () => {
+  const message = $('insExampleMessage').value.trim();
+  const reply = $('insExampleReply').value.trim();
+  if (!message || !reply) { setStatus('insStatus', 'اكتب الرسالة والرد قبل الإضافة.'); return; }
+  exampleDrafts.push({ message, reply });
+  $('insExampleMessage').value = ''; $('insExampleReply').value = '';
+  renderExamples();
+});
+$('insSave').addEventListener('click', async () => {
+  try {
+    const result = await window.desktop.saveInstructions(collectInstructions());
+    renderInstructions({ instructions: result.instructions, path: $('insPath').textContent });
+    setStatus('insStatus', 'اتحفظ في الملف. التغيير بيسري على الرسالة الجاية.');
+    logActivity('اتحفظت تعليمات الذكاء.');
+  } catch (error) { setStatus('insStatus', `تعذر الحفظ: ${error.message}`); }
+});
+$('insReset').addEventListener('click', async () => {
+  try {
+    const result = await window.desktop.resetInstructions();
+    renderInstructions({ instructions: result.instructions, path: $('insPath').textContent });
+    setStatus('insStatus', 'رجعت التعليمات الافتراضية واتحفظت.');
+    logActivity('استرجعت تعليمات الذكاء الافتراضية.');
+  } catch (error) { setStatus('insStatus', `تعذر الاسترجاع: ${error.message}`); }
+});
+$('insExport').addEventListener('click', async () => {
+  try {
+    const result = await window.desktop.exportDrafts();
+    setStatus('insStatus', `اتصدّر ${result.total} مسودة (منهم ${result.edited} معدّلة).`);
+    logActivity('اتصدّرت المسودات.');
+  } catch (error) { setStatus('insStatus', `تعذر التصدير: ${error.message}`); }
+});
+$('insOpenExports').addEventListener('click', async () => {
+  try { const result = await window.desktop.openDraftExports(); if (!result.ok) setStatus('insStatus', `تعذر فتح المجلد: ${result.error || ''}`); }
+  catch (error) { setStatus('insStatus', `تعذر فتح المجلد: ${error.message}`); }
+});

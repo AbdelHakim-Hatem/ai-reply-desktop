@@ -15,6 +15,12 @@ contextBridge.exposeInMainWorld('desktop', {
   monitor: enabled => ipcRenderer.invoke('monitor:set', enabled),
   monitorStatus: () => ipcRenderer.invoke('monitor:status'),
   onMonitor: callback => ipcRenderer.on('monitor:status', (_event, message) => callback(message)),
+  loadInstructions: () => ipcRenderer.invoke('instructions:load'),
+  saveInstructions: value => ipcRenderer.invoke('instructions:save', value),
+  resetInstructions: () => ipcRenderer.invoke('instructions:reset'),
+  listDrafts: () => ipcRenderer.invoke('drafts:list'),
+  exportDrafts: () => ipcRenderer.invoke('drafts:export'),
+  openDraftExports: () => ipcRenderer.invoke('drafts:open'),
   logPath: () => ipcRenderer.invoke('logs:path'),
   openLogs: () => ipcRenderer.invoke('logs:open')
 });
