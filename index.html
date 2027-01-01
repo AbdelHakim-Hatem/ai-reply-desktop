@@ -155,6 +155,29 @@
         </div>
       </section>
 
+        <div class="card">
+          <div class="card-head"><h2>الوضع البشري</h2><span class="muted">تأخير، قراءة، كتابة مرئية، حدود معدل</span></div>
+          <label class="switch-row">
+            <input id="humanMode" type="checkbox" checked />
+            <span>تفعيل الوضع البشري</span>
+          </label>
+          <p class="muted">بيقلل احتمال إن واتساب يشوف السلوك آلي، بس مش بيمنعه. لو قافله، الردود بتتنفذ على طول من غير أي تأخير أو تمويه.</p>
+          <div class="inline-fields">
+            <label class="field"><span>تأخير قبل الرد (ثانية، من)</span><input id="delayMin" type="number" min="0" max="120" /></label>
+            <label class="field"><span>تأخير قبل الرد (ثانية، لـ)</span><input id="delayMax" type="number" min="0" max="300" /></label>
+          </div>
+          <div class="inline-fields">
+            <label class="field"><span>نسبة بدون رد (٪)</span><input id="skipRate" type="number" min="0" max="50" /></label>
+            <label class="field"><span>أقصى ردود في الساعة</span><input id="maxPerHour" type="number" min="1" max="60" /></label>
+            <label class="field"><span>أقصى ردود في اليوم</span><input id="maxPerDay" type="number" min="1" max="500" /></label>
+          </div>
+          <div class="inline-fields">
+            <label class="field"><span>راحة عند الحد (دقيقة)</span><input id="restMinutes" type="number" min="0" max="720" /></label>
+            <label class="field"><span>تقسيم الرد بعد (حرف)</span><input id="splitAfterChars" type="number" min="80" max="2000" /></label>
+            <label class="field"><span>تجاهل رسالة أقدم من (دقيقة)</span><input id="staleAfterMinutes" type="number" min="1" max="1440" /></label>
+          </div>
+        </div>
+
       <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-settings" hidden>
         <header class="panel-head">
           <div>
@@ -227,6 +250,7 @@
 
         <div class="card ins-panel" data-ins-panel="facts" hidden>
           <div class="card-head"><h2>الحقائق</h2><span class="muted">صف لكل خدمة: الخدمة، السعر، المدة، ملاحظات</span></div>
+          <p class="muted">المصدر اللي بيتقرأ فعلاً مصدرين مع بعض: النص اللي في «قاعدة المعرفة»، وبعده الصفوف اللي هنا. الاتنين بيدخلوا البرومبت في كل رد.</p>
           <div class="fact-head"><span>الخدمة</span><span>السعر</span><span>المدة</span><span>ملاحظات</span><span></span></div>
           <div id="factRows" class="fact-rows"></div>
           <button id="addFact" class="button button-outline" type="button">إضافة صف</button>

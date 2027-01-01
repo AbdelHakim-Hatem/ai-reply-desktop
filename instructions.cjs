@@ -87,6 +87,10 @@ function classifyIntent(text) {
 function factLines(instructions) {
   return instructions.facts.map(item => {
     const parts = [item.service];
+    if (!item.price) {
+      const inline = String(item.service || '').match(/\d[\d.,]*/);
+      if (inline) parts.push(`السعر: ${inline[0]}`);
+    }
     if (item.price) parts.push(`السعر: ${item.price}`);
     if (item.duration) parts.push(`المدة: ${item.duration}`);
     if (item.notes) parts.push(`ملاحظات: ${item.notes}`);
@@ -94,8 +98,15 @@ function factLines(instructions) {
   }).join('\n');
 }
 
-function buildFactsBlock(instructions) {
-  return `الحقائق المعتمدة (مصدرك الوحيد للأرقام والمواعيد):\n${factLines(instructions) || 'لا يوجد'}`;
+// Two sources feed the same block, in this order: the free text the user wrote
+// in قاعدة المعرفة, then the optional facts table. Both are always read.
+function buildFactsBlock(instructions, knowledge = '') {
+  const written = String(knowledge || '').trim();
+  const rows = factLines(instructions);
+  const parts = ['الحقائق المعتمدة (مصدرك الوحيد للأرقام والمواعيد):'];
+  if (written) parts.push(`المعلومات المكتوبة:\n${written}`);
+  parts.push(`الحقائق في الجدول:\n${rows || 'لا يوجد'}`);
+  return parts.join('\n\n');
 }
 
 function buildSystemPrompt(instructions, intent) {
@@ -122,36 +133,111 @@ function buildSystemPrompt(instructions, intent) {
   ].join('\n');
 }
 
-function significantWords(text) {
+const AR_MARKS = /[\u064B-\u0652\u0670\u0640\u0653-\u065F]/g;
+
+// Arabic matching has to survive ال, hamza forms, ta marbuta, diacritics and
+// plurals, otherwise "بكام خدمة المطبخ؟" misses a fact called "خدمة المطبخ".
+function normalizeArabic(text) {
   return String(text || '')
+    .replace(AR_MARKS, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ئ/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ة/g, 'ه')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .split(/\s+/)
-    .filter(word => word.length >= 3 && !/^(في|من|على|عن|الى|إلى|مع|هو|هي|انا|أنا|انت|أنت|لو|بس|عايز|محتاج)$/.test(word));
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
 }
 
-// The fallback is the honest answer: a price or a detail that is not in the
-// facts never gets invented, whatever the model would like to say.
+const STOP_WORDS = new Set(['في', 'من', 'علي', 'الي', 'مع', 'هو', 'هي', 'انا', 'انت', 'لو', 'بس', 'عايز', 'محتاج', 'بكام', 'كام', 'ايه', 'ازاي', 'هل', 'عن', 'ده', 'دي']);
+
+function stem(word) {
+  let value = normalizeArabic(word);
+  if (value.length > 4 && value.startsWith('وال')) value = value.slice(1);
+  while (value.length > 3 && value.startsWith('ال')) value = value.slice(2);
+  if (value.length > 2 && value.startsWith('و')) value = value.slice(1);
+  value = value.replace(/(ات|ون|ين|ها|هم|نا|كم)$/u, '');
+  if (value.length > 3 && value.endsWith('ه')) value = value.slice(0, -1);
+  return value;
+}
+
+function tokens(text) {
+  return normalizeArabic(text).split(' ').map(stem).filter(word => word.length >= 2 && !STOP_WORDS.has(word));
+}
+
+function significantWords(text) { return tokens(text); }
+
+function factText(item) { return [item.service, item.price, item.duration, item.notes].filter(Boolean).join(' '); }
+
+function factMatches(item, messageTokens) {
+  if (!messageTokens.length) return false;
+  const haystack = new Set(tokens(factText(item)));
+  const hits = messageTokens.filter(word => haystack.has(word));
+  if (hits.length) return true;
+  // partial: a three letter prefix is enough for words like مطبخ/المطبخ/مطابخ
+  for (const word of messageTokens) {
+    for (const candidate of haystack) {
+      if (word.length >= 3 && candidate.length >= 3 && word.slice(0, 3) === candidate.slice(0, 3)) return true;
+    }
+  }
+  return false;
+}
+
+function matchFacts(instructions, message) {
+  const words = tokens(message);
+  return instructions.facts.filter(item => factMatches(item, words));
+}
+
 function decideFallback(instructions, message, intent) {
-  const body = String(message || '');
-  const words = significantWords(body);
+  const words = tokens(message);
   if (!words.length) return FALLBACK_TEXT;
-  // A price question is only answered when it names something the facts cover.
-  const known = instructions.facts.some(item => {
-    const names = significantWords(item.service);
-    return names.length ? names.some(word => body.includes(word)) : false;
-  });
-  if (intent === 'price' && !known) return FALLBACK_TEXT;
-  return '';
+  if (intent !== 'price') return '';
+  return matchFacts(instructions, message).length ? '' : FALLBACK_TEXT;
 }
 
-function buildPlan({ instructions, message, context = '', groupName = '' }) {
+const TRIVIAL_PATTERNS = [
+  /^[\p{Emoji}\p{Emoji_Component}\s\p{P}]+$/u,
+  /^(تمام|ماشي|اوك|أوك|ok|شكرا|شكرًا|متشكر|جزاك الله خير|جزاكم الله خير|ربنا يكرمك|تسلم|تسلمي|سلام|السلام عليكم|وعليكم السلام|صباح الخير|مساء الخير|باي|يلا سلام)[\s!.،؟]*$/u
+];
+
+function isTrivial(message) {
+  const body = String(message || '').trim();
+  if (!body) return true;
+  if (body.length > 40) return false;
+  return TRIVIAL_PATTERNS.some(pattern => pattern.test(body));
+}
+
+function questionKey(message) { return tokens(message).sort().join(' '); }
+
+// A question the facts already answer never needs a model call: the reply is
+// built from the stored row itself.
+function directAnswer(instructions, message, intent) {
+  const matched = matchFacts(instructions, message);
+  if (!matched.length) return '';
+  if (intent !== 'price' && intent !== 'request') return '';
+  const row = matched[0];
+  if (intent === 'price' && !row.price && !/\d/.test(String(row.service || ''))) return '';
+  const parts = [row.service];
+  if (row.price) parts.push(`السعر ${row.price}`);
+  if (row.duration) parts.push(`المدة ${row.duration}`);
+  if (row.notes) parts.push(row.notes);
+  return `${parts.filter(Boolean).join(' — ')}.`;
+}
+
+function buildPlan({ instructions, message, context = '', groupName = '', knowledge = '' }) {
   const intent = classifyIntent(message);
   const fallback = decideFallback(instructions, message, intent);
+  const matched = matchFacts(instructions, message);
   const plan = {
     intent,
     fallback,
+    matchedFacts: matched.map(item => item.service),
     system: buildSystemPrompt(instructions, intent),
-    factsBlock: buildFactsBlock(instructions),
+    factsBlock: buildFactsBlock(instructions, knowledge),
+    knowledgeChars: String(knowledge || '').trim().length,
+    factsRows: instructions.facts.length,
     examples: instructions.examples.flatMap(item => ([{ role: 'user', content: item.message }, { role: 'assistant', content: item.reply }])),
     user: `المجموعة: ${groupName || 'غير محددة'}\nالسياق:\n${context || 'لا يوجد'}\n\nالرسالة المطلوب الرد عليها:\n${message}`
   };
@@ -195,6 +281,12 @@ module.exports = {
   buildFactsBlock,
   buildSystemPrompt,
   decideFallback,
+  matchFacts,
+  isTrivial,
+  questionKey,
+  directAnswer,
+  normalizeArabic,
+  tokens,
   buildPlan,
   draftsPath,
   appendDraft,

@@ -35,8 +35,9 @@ test('the prompt is built from four separate layers', () => {
 });
 
 test('every fixed test message classifies and decides the fallback as expected', () => {
-  const instructions = lib.defaultInstructions();
   for (const item of fixtures) {
+    const instructions = lib.defaultInstructions();
+    if (item.fact) instructions.facts = [item.fact];
     const plan = lib.buildPlan({ instructions, message: item.message, groupName: item.groupName || '' });
     assert.equal(plan.intent, item.intent, `${item.id}: intent`);
     assert.equal(Boolean(plan.fallback), item.expectFallback, `${item.id}: fallback`);
@@ -56,4 +57,25 @@ test('drafts are recorded, edits are recorded next to the original, and both exp
   assert.equal(exported.edited, 1);
   const payload = JSON.parse(fs.readFileSync(exported.file, 'utf8'));
   assert.equal(payload.drafts[1].edited_text, 'الشحن 50 جنيه ومجاني فوق 500');
+});
+
+test('Arabic matching ignores ال, hamza forms, ta marbuta and word order', () => {
+  const instructions = lib.defaultInstructions();
+  instructions.facts = [{ service: 'خدمة المطبخ', price: '500', duration: '', notes: '' }];
+  for (const question of ['بكام خدمة المطبخ؟', 'بكام المطبخ', 'بكام خدمه المطبخ', 'المطبخ بكام', 'عايز اعرف سعر خدمة المطبخ']) {
+    const plan = lib.buildPlan({ instructions, message: question });
+    assert.equal(plan.intent, 'price', question);
+    assert.equal(plan.fallback, '', `${question} must use the stored fact`);
+    assert.ok(plan.matchedFacts.includes('خدمة المطبخ'), question);
+  }
+  const unknown = lib.buildPlan({ instructions, message: 'بكام التوصيل للأسكندرية؟' });
+  assert.equal(unknown.fallback, lib.FALLBACK_TEXT);
+});
+
+test('a price written inside the service field still reaches the facts block', () => {
+  const instructions = lib.defaultInstructions();
+  instructions.facts = [{ service: 'خدمة المطبخ بـ 500', price: '', duration: '', notes: '' }];
+  const block = lib.buildFactsBlock(instructions);
+  assert.match(block, /خدمة المطبخ/);
+  assert.match(block, /السعر: 500/);
 });

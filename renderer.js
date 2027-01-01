@@ -77,7 +77,18 @@ function collectConfig() {
     knowledge: $('knowledge').value.trim(),
     persona: $('persona').value.trim(),
     blocked: $('blocked').value,
-    autoSend: $('autoSend').checked
+    autoSend: $('autoSend').checked,
+    humanMode: $('humanMode').checked,
+    behavior: {
+      replyDelayMinMs: Math.round((Number($('delayMin').value) || 0) * 1000),
+      replyDelayMaxMs: Math.round((Number($('delayMax').value) || 0) * 1000),
+      skipRate: Math.min(0.5, Math.max(0, (Number($('skipRate').value) || 0) / 100)),
+      maxPerHour: Number($('maxPerHour').value) || 12,
+      maxPerDay: Number($('maxPerDay').value) || 60,
+      restMinutes: Number($('restMinutes').value) || 60,
+      splitAfterChars: Number($('splitAfterChars').value) || 220,
+      staleAfterMinutes: Number($('staleAfterMinutes').value) || 10
+    }
   };
 }
 async function persistConfig() {
@@ -101,11 +112,25 @@ async function load() {
   knownChats = (config.selectedGroups || []).map(name => ({ name, groupHint: true })); renderGroups();
   try { const paths = await window.desktop.logPath(); $('logPath').textContent = paths.file; $('logPath').title = paths.dir; } catch {}
   void loadInstructions();
+  renderBehavior(config);
   monitorActive = (await window.desktop.monitorStatus()).active;
   $('toggleMonitor').textContent = monitorActive ? 'إيقاف الرصد' : 'ابدأ الرصد';
   setStatus('monitorStatus', monitorActive ? 'الرصد شغال على واتساب.' : 'الرصد متوقف.');
   const groups = (config.selectedGroups || []).length;
   setState(monitorActive ? 'live' : groups ? 'idle' : 'warn', monitorActive ? `يتابع ${groups} مجموعة` : groups ? `جاهز على ${groups} مجموعة` : 'اختار مجموعة الأول');
+}
+
+function renderBehavior(current) {
+  const behavior = current.behavior || {};
+  $('humanMode').checked = current.humanMode !== false;
+  $('delayMin').value = Math.round((behavior.replyDelayMinMs ?? 5000) / 1000);
+  $('delayMax').value = Math.round((behavior.replyDelayMaxMs ?? 25000) / 1000);
+  $('skipRate').value = Math.round((behavior.skipRate ?? 0.12) * 100);
+  $('maxPerHour').value = behavior.maxPerHour ?? 12;
+  $('maxPerDay').value = behavior.maxPerDay ?? 60;
+  $('restMinutes').value = behavior.restMinutes ?? 60;
+  $('splitAfterChars').value = behavior.splitAfterChars ?? 220;
+  $('staleAfterMinutes').value = behavior.staleAfterMinutes ?? 10;
 }
 
 $('provider').addEventListener('change', () => renderModels($('provider').value, config.providers[$('provider').value].defaultModel));
