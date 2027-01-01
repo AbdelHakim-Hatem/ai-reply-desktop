@@ -21,9 +21,10 @@
 
 1. ثبّت Node.js LTS.
 2. شغّل `npm install` ثم `npm start`.
-3. `npm run pack` ينشئ تطبيقًا غير مثبت داخل `release`.
-4. `npm run dist` ينشئ مثبت NSIS ونسخة portable داخل `release`.
-5. GitHub Actions يبني نسختي Windows عند push إلى `main` أو عند تشغيل workflow يدويًا، ويرفعهما كـ artifact لمدة 30 يومًا.
+3. `npm test` يشغّل اختبارات الوحدة على منطق الرصد والمزودات بدون فتح نافذة.
+4. `npm run pack` ينشئ تطبيقًا غير مثبت داخل `release`.
+5. `npm run dist` ينشئ مثبت NSIS ونسخة portable داخل `release`.
+6. GitHub Actions يبني نسختي Windows عند push إلى `main` أو عند تشغيل workflow يدويًا، ويرفعهما كـ artifact لمدة 30 يومًا.
 
 ## حدود الرصد والخصوصية
 

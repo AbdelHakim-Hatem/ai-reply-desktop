@@ -12,6 +12,7 @@ let whatsappWindow;
 let monitorTimer;
 let monitorBusy = false;
 let lastPreviews = new Map();
+let mentionRetries = new Map();
 let lastScanLogAt = 0;
 let sessionApiKey = '';
 
@@ -39,6 +40,30 @@ async function saveConfig(config) {
 }
 function emit(message) { mainWindow?.webContents.send('monitor:status', message); }
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+function logEvery30s(message) {
+  if (Date.now() - lastScanLogAt < 30000) return;
+  lastScanLogAt = Date.now();
+  emit(message);
+}
+const AI_TIMEOUT_MS = 30000;
+
+async function callProvider(provider, request, signal) {
+  let response;
+  try { response = await fetch(provider.endpoint, { ...request, signal }); }
+  catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new Error(`انتهت مهلة الطلب إلى ${provider.name}. جرّب تاني أو غيّر المزود.`);
+    throw new Error(`تعذر الوصول إلى ${provider.name}: ${error.message}`);
+  }
+  const text = await response.text().catch(() => '');
+  let data = null;
+  if (text) { try { data = JSON.parse(text); } catch { data = null; } }
+  if (!response.ok) {
+    const detail = data?.error?.message || text.replace(/\s+/g, ' ').trim().slice(0, 200) || response.statusText || 'بدون تفاصيل';
+    throw new Error(`${provider.name} رفض الطلب (${response.status}): ${detail}`);
+  }
+  if (!data) throw new Error(`${provider.name} رجّع ردًا غير صالح (${response.status}).`);
+  return data;
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({ width: 1120, height: 850, minWidth: 900, minHeight: 680, title: 'AI Reply Desktop', backgroundColor: '#f3f7f4', webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
@@ -78,16 +103,16 @@ async function generateReply(config, message, context, groupName = '') {
   if (!config.knowledge?.trim() || !config.persona?.trim()) throw new Error('أكمل مصدر المعلومات والشخصية في الإعدادات.');
   const system = `اكتب ردًا طبيعيًا ومختصرًا والتزم بمصدر المعلومات. لا تخترع تفاصيل. أخرج نص الرد فقط.\n\nمصدر المعلومات:\n${config.knowledge}\n\nالشخصية وطريقة الرد:\n${config.persona}`;
   const user = `المجموعة: ${groupName || 'غير محددة'}\nالسياق:\n${context || 'لا يوجد'}\n\nالرسالة المطلوب الرد عليها:\n${message}`;
-  let response, data, reply;
   const model = config.model || provider.defaultModel;
+  const signal = AbortSignal.timeout(AI_TIMEOUT_MS);
   if (config.provider === 'anthropic') {
-    response = await fetch(provider.endpoint, { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: 900, system, messages: [{ role: 'user', content: user }] }) });
-    data = await response.json(); reply = data.content?.filter(item => item.type === 'text').map(item => item.text).join('\n').trim();
-  } else {
-    response = await fetch(provider.endpoint, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, temperature: 0.65, max_tokens: 900, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) });
-    data = await response.json(); reply = data.choices?.[0]?.message?.content?.trim();
+    const data = await callProvider(provider, { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: 900, system, messages: [{ role: 'user', content: user }] }) }, signal);
+    const reply = data.content?.filter(item => item.type === 'text').map(item => item.text).join('\n').trim();
+    if (!reply) throw new Error('المزود رجّع ردًا فارغًا.');
+    return reply;
   }
-  if (!response.ok) throw new Error(data?.error?.message || `API error ${response.status}`);
+  const data = await callProvider(provider, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, temperature: 0.65, max_tokens: 900, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, signal);
+  const reply = data.choices?.[0]?.message?.content?.trim();
   if (!reply) throw new Error('المزود رجّع ردًا فارغًا.');
   return reply;
 }
@@ -97,19 +122,16 @@ async function testApi(config) {
   if (!provider) throw new Error('اختار مزودًا صالحًا.');
   if (!String(config.apiKey || '').trim()) throw new Error('أدخل مفتاح API الأول.');
   const model = config.model || provider.defaultModel;
-  let response, data;
+  let data;
   const signal = AbortSignal.timeout(20000);
   if (config.provider === 'anthropic') {
-    response = await fetch(provider.endpoint, { method: 'POST', signal, headers: { 'x-api-key': config.apiKey.trim(), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: 8, system: 'Reply with OK only.', messages: [{ role: 'user', content: 'Connection test.' }] }) });
-    data = await response.json();
+    data = await callProvider(provider, { method: 'POST', headers: { 'x-api-key': config.apiKey.trim(), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: 8, system: 'Reply with OK only.', messages: [{ role: 'user', content: 'Connection test.' }] }) }, signal);
   } else {
     const payload = { model, messages: [{ role: 'user', content: 'Reply with OK only. Connection test.' }] };
     if (/^(o1|o3|o4|gpt-5)/i.test(model)) payload.max_completion_tokens = 8;
     else payload.max_tokens = 8;
-    response = await fetch(provider.endpoint, { method: 'POST', signal, headers: { authorization: `Bearer ${config.apiKey.trim()}`, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
-    data = await response.json();
+    data = await callProvider(provider, { method: 'POST', headers: { authorization: `Bearer ${config.apiKey.trim()}`, 'content-type': 'application/json' }, body: JSON.stringify(payload) }, signal);
   }
-  if (!response.ok) throw new Error(data?.error?.message || `HTTP ${response.status}`);
   return { ok: true, message: `الاتصال ناجح — ${provider.name} قبل المفتاح والموديل ${model}.` };
 }
 
@@ -189,23 +211,24 @@ async function monitorTick() {
   monitorBusy = true;
   try {
     const config = await readConfig();
-    if (!config.selectedGroups?.length || (!normalizeDigits(config.phone) && !String(config.selfName || '').trim() && !String(config.selfUsername || '').trim() && !String(config.selfWid || '').trim())) return;
+    if (!config.selectedGroups?.length) return;
+    const hasIdentity = Boolean(normalizeDigits(config.phone) || String(config.selfName || '').trim() || String(config.selfUsername || '').trim() || String(config.selfWid || '').trim());
+    if (!hasIdentity) { logEvery30s('الرصد واقف: مفيش هوية محفوظة للحساب. اضغط «ابدأ الرصد» تاني أو «التقاط هويتي من واتساب».'); return; }
     const chats = await scanGroups();
     const selectedVisible = chats.filter(chat => config.selectedGroups.includes(chat.name));
-    const possibleMentions = selectedVisible.filter(chat => chat.mentionHint || (normalizeDigits(config.phone) && normalizeDigits(chat.preview).includes(normalizeDigits(config.phone))));
-    if (Date.now() - lastScanLogAt >= 30000) {
-      lastScanLogAt = Date.now();
-      emit(`فحص دوري: ${selectedVisible.length}/${config.selectedGroups.length} مجموعة ظاهرة، ${possibleMentions.length} معاينة فيها إشارة منشن.`);
-    }
-    for (const chat of chats) {
-      if (!config.selectedGroups.includes(chat.name)) continue;
-      const old = lastPreviews.get(chat.name);
-      lastPreviews.set(chat.name, chat.preview);
-      const ownPhoneInPreview = normalizeDigits(config.phone) && normalizeDigits(chat.preview).includes(normalizeDigits(config.phone));
-      if ((old === undefined || old !== chat.preview) && (chat.mentionHint || ownPhoneInPreview)) {
-        await processMention(chat.name, config);
-        break;
-      }
+    const ownPhone = normalizeDigits(config.phone);
+    const possibleMentions = selectedVisible.filter(chat => chat.mentionHint || (ownPhone && normalizeDigits(chat.preview).includes(ownPhone)));
+    logEvery30s(`فحص دوري: ${selectedVisible.length}/${config.selectedGroups.length} مجموعة ظاهرة، ${possibleMentions.length} معاينة فيها إشارة منشن.`);
+    const now = Date.now();
+    const due = possibleMentions.filter(chat => {
+      if ((mentionRetries.get(chat.name) || 0) > now) return false;
+      return lastPreviews.get(chat.name) !== chat.preview || mentionRetries.has(chat.name);
+    });
+    for (const chat of selectedVisible) lastPreviews.set(chat.name, chat.preview);
+    for (const chat of due) {
+      try { await processMention(chat.name, config); mentionRetries.delete(chat.name); }
+      catch (error) { mentionRetries.set(chat.name, Date.now() + 60000); throw error; }
+      break;
     }
   } catch (error) { emit(`تعذر الرصد: ${error.message}`); }
   finally { monitorBusy = false; }
@@ -226,7 +249,7 @@ ipcMain.handle('ai:test', (_event, config) => testApi(config));
 ipcMain.handle('monitor:status', () => ({ active: !!monitorTimer }));
 ipcMain.handle('monitor:set', async (_event, enabled) => {
   if (!enabled) { if (monitorTimer) clearInterval(monitorTimer); monitorTimer = null; return { active: false }; }
-  const config = await readConfig();
+  let config = await readConfig();
   if (!whatsappWindow || whatsappWindow.isDestroyed()) throw new Error('افتح WhatsApp Web وسجّل الدخول الأول.');
   if (!config.selectedGroups?.length) throw new Error('اعمل جرد للمجموعات وحدد المجموعات المسموح بها.');
   if (!normalizeDigits(config.phone) && !String(config.selfName || '').trim() && !String(config.selfUsername || '').trim() && !String(config.selfWid || '').trim()) {
@@ -236,6 +259,7 @@ ipcMain.handle('monitor:set', async (_event, enabled) => {
     await saveConfig(config);
   }
   lastPreviews = new Map();
+  mentionRetries = new Map();
   if (monitorTimer) clearInterval(monitorTimer);
   monitorTimer = setInterval(() => { void monitorTick(); }, 1800);
   lastScanLogAt = 0;
