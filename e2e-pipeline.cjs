@@ -101,6 +101,7 @@ async function main() {
   await ui('window.desktop.openWhatsApp()');
   await sleep(600);
   const info = await ui('window.desktop.monitorStatus()');
+  const identity = await ui('window.desktop.detectIdentity()');
 
   const baseConfig = { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key', phone: '+201014888600', selfName: '', selfUsername: '', selfWid: '', knowledge: KNOWLEDGE, persona: PERSONA, blocked: '', autoSend: false };
 
@@ -122,7 +123,7 @@ async function main() {
   const support = makeChat({ name: 'فريق الدعم', history: [{ fromMe: false, body: 'محتاج أعرف السعر' }] });
   const friends = makeChat({ name: 'مجموعة الأصدقاء', id: '120363000000000001@g.us' });
 
-  check('READY', 'the WhatsApp client reports ready and its identity', info.ready === true && String(info.phone).includes('201014888600'), JSON.stringify(info));
+  check('READY', 'the WhatsApp client reports ready and its identity', info.ready === true && String(identity.phone).includes('201014888600'), JSON.stringify({ info, identity }));
 
   const mention = await run({ chat: support, message: { body: '@+201014888600 محتاج أعرف سعر الخدمة', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'] } });
   check('DETECT', 'a group mention of the account starts a reply', mention.calls.length === 1, `providerCalls=${mention.calls.length}`);
@@ -140,11 +141,11 @@ async function main() {
   const draft = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: false } });
   check('SEND', 'draft mode sends nothing to the group', draft.sent.length === 0, `sent=${draft.sent.length}`);
 
-  const auto = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true } });
+  const auto = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, waitMs: 6000 });
   check('SEND', 'auto-send delivers the reply to the right group', auto.sent.length === 1 && auto.sent[0].id === support.id._serialized && auto.sent[0].text === CANNED_REPLY, JSON.stringify(auto.sent).slice(0, 100));
   check('SEND', 'auto-send shows the typing state first, for a human length of time', auto.typingCalls === 1, `typingCalls=${auto.typingCalls}`);
 
-  const failed = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, mode: 'error' });
+  const failed = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, mode: 'error', waitMs: 3000 });
   check('SEND', 'a provider error sends nothing and reports the reason', failed.sent.length === 0 && failed.logs.some(message => message.includes('rate limited by provider')), `sent=${failed.sent.length}`);
 
   const blockedChat = makeChat({ name: 'فريق الدعم' });
