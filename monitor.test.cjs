@@ -22,14 +22,29 @@ class FakeClient extends EventEmitter {
     this.info = { pushname: 'AbdelHakim', wid: { user: '201014888600', _serialized: '201014888600@c.us' } };
     this.puppeteer = {
       page: {
-        evaluate: async () => ({ ok: true, sent: false }),
-        $: async selector => (String(selector).includes('data-lexical-editor') ? { click: async () => {}, evaluate: async () => 'draft typed' } : null),
+        evaluate: async (fn, arg) => {
+          const src = String(fn);
+          if (src.includes('location.hash')) return '120363000000000000@g.us';
+          if (src.includes('data-id')) return true;
+          if (src.includes('header')) return 'فريق الدعم';
+          if (src.includes('innerText')) return 'draft typed';
+          if (src.includes('scrollTop')) return true;
+          return { ok: true, sent: false };
+        },
+        evaluateHandle: async () => ({ asElement: () => ({ hover: async () => {}, click: async () => {} }) }),
+        $: async selector => {
+          const name = String(selector);
+          if (name.includes('data-lexical-editor')) return { click: async () => {}, evaluate: async () => 'draft typed' };
+          if (name.startsWith('#side')) return { click: async () => {} };
+          return null;
+        },
         keyboard: { type: async () => {}, press: async () => {}, down: async () => {}, up: async () => {}, sendCharacter: async () => {} }
       }
     };
   }
   async initialize() { setImmediate(() => this.emit('ready')); }
   async getChats() { return fakeChats; }
+  async getContactLidAndPhone(ids) { return (ids || []).map(id => ({ lid: String(id), pn: '201014888600' })); }
   async getContactLidAndPhone(ids) { return (ids || []).map(id => ({ lid: String(id), pn: '201014888600' })); }
   async sendMessage(id, text) { sentMessages.push({ id, text }); }
 }
@@ -85,10 +100,32 @@ function makeMessage(chat, body, mentionedIds = ['201014888600@c.us'], author = 
   return { from: chat.id._serialized, body, mentionedIds, author, getChat: async () => chat };
 }
 
+
+async function waitForLog(pattern, timeoutMs = 8000) {
+  const file = path.join(userData, 'logs', 'app.log');
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (pattern.test(text)) return text;
+    await sleep(100);
+  }
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+}
+
+
+async function waitForQueueIdle(timeoutMs = 20000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const status = await call('queue:status');
+    if (!status.length && !status.current) return;
+    await sleep(150);
+  }
+}
+
 const baseConfig = {
   provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key',
   phone: '+201014888600', selfName: '', knowledge: 'سعر الخدمة 100 جنيه', persona: 'رد بالمصري',
-  blocked: '', selectedGroups: ['فريق الدعم'], autoSend: false
+  blocked: '', selectedGroups: ['فريق الدعم'], autoSend: false, cacheMinutes: 0, humanMode: false, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 5, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, splitAfterChars: 400, restMinutes: 0 }
 };
 
 test('settings round-trip through the config file', async () => {
@@ -143,7 +180,7 @@ test('a mention in a selected group produces a reply draft and sends nothing', a
   sentMessages.length = 0;
   const original = global.fetch;
   global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'أهلا بيك، السعر ١٠٠ جنيه.' } }] }), { status: 200 });
-  client.emit('message', makeMessage(chat, '@+201014888600 محتاج السعر'));
+  client.emit('message', makeMessage(chat, '@+201014888600 الاوردر متأخر ومش راضي'));
   const logFile = path.join(userData, 'logs', 'app.log');
   for (let attempt = 0; attempt < 80; attempt += 1) {
     const text = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
@@ -282,7 +319,7 @@ test('a mention that arrives as an @lid id is still recognised as mine', async (
   let providerCalls = 0;
   const original = global.fetch;
   global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'تمام' } }] }), { status: 200 }); };
-  client.emit('message', makeMessage(chat, 'بكام الخدمة؟', ['176295975637044@lid'], '176295975637044@lid'));
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي', ['176295975637044@lid'], '176295975637044@lid'));
   for (let attempt = 0; attempt < 40; attempt += 1) { if (providerCalls) break; await sleep(100); }
   global.fetch = original;
   await call('monitor:set', false);
@@ -305,4 +342,171 @@ test('every file main.cjs requires at runtime is listed in the electron-builder 
   assert.ok(required.includes('instructions.cjs'), 'the test sees the local require');
   const listed = pkg.build.files;
   for (const name of required) assert.ok(listed.includes(name), `${name} must be in build.files so the packaged app can load it`);
+});
+
+test('the reply waits a human delay before it starts, and logs the numbers it used', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, humanMode: true, behavior: { replyDelayMinMs: 1500, replyDelayMaxMs: 1600, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  const original = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'تمام' } }] }), { status: 200 });
+  const startedAt = Date.now();
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await sleep(300);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /"event":"message\.mention"/);
+  const line = text.split('\n').filter(row => row.includes('"event":"message.mention"')).pop();
+  const delay = JSON.parse(line).replyDelay;
+  assert.ok(delay >= 1500 && delay <= 1600, `replyDelay=${delay}`);
+  await sleep(1500);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.ok(Date.now() - startedAt >= 1500);
+});
+
+test('the random skip and the rate limit stop replies with a named reason', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await waitForQueueIdle();
+  await call('config:save', { ...baseConfig, humanMode: true, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 1, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'تمام' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await sleep(1500);
+  assert.equal(providerCalls, 0, 'a skipped mention never reaches the provider');
+  await call('config:save', { ...baseConfig, humanMode: true, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 1, maxPerDay: 1, maxPerMinute: 1000, restMinutes: 0 } });
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await sleep(400);
+  client.emit('message', makeMessage(chat, 'بكام الخدمة؟'));
+  await sleep(300);
+  global.fetch = original;
+  await call('monitor:set', false);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /reply\.skipped/);
+  assert.match(text, /reply\.rate_limited/);
+});
+
+test('a stale message is never answered', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, staleAfterMinutes: 5, restMinutes: 0 } });
+  await call('monitor:set', true);
+  const old = Math.floor(Date.now() / 1000) - 3600;
+  client.emit('message', { ...makeMessage(chat, 'بكام الخدمة؟'), timestamp: old });
+  await waitForLog(/"reason":"stale"/, 4000);
+  await call('monitor:set', false);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /"reason":"stale"/);
+});
+
+test('a long reply is split into two sends with a pause between them', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: true, humanMode: true, cacheMinutes: 0, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, splitAfterChars: 40 } });
+  await call('monitor:set', true);
+  sentMessages.length = 0;
+  const original = global.fetch;
+  const longReply = 'الشحن داخل القاهرة 50 جنيه. ولو بره القاهرة بنتفق قبل الشحن.';
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: longReply } }] }), { status: 200 });
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await waitForLog(/"event":"reply\.parts","parts":2/, 20000);
+  await sleep(200);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.ok(sentMessages.length >= 2, `sent=${sentMessages.length}`);
+});
+
+test('a question the facts answer never reaches the model', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('instructions:save', { facts: [{ service: 'خدمة المطبخ', price: '500', duration: '3 أيام', notes: '' }] });
+  await call('config:save', { ...baseConfig, autoSend: false, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'موديل' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, 'بكام خدمة المطبخ؟'));
+  await sleep(900);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.equal(providerCalls, 0, 'the fact answers it without a model call');
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /"reason":"fact-direct"/);
+  const drafts = fs.readFileSync(path.join(userData, 'drafts.jsonl'), 'utf8');
+  assert.match(drafts, /خدمة المطبخ/);
+});
+
+test('a trivial message is skipped before any work', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  client.emit('message', makeMessage(chat, 'جزاك الله خير'));
+  await sleep(300);
+  await call('monitor:set', false);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /"reason":"trivial"/);
+  assert.match(text, /"event":"llm.called","called":false,"reason":"trivial"/);
+});
+
+test('the same question inside the cache window is answered without a second model call', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: false, cacheMinutes: 60, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'الاوردر في الطريق' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await sleep(800);
+  client.emit('message', makeMessage(chat, 'مش راضي والاوردر متأخر'));
+  await sleep(800);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.equal(providerCalls, 1, `providerCalls=${providerCalls}`);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /"reason":"cache"/);
+});
+
+test('the knowledge box and the facts table both reach the prompt, and the log proves it', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('instructions:save', { facts: [{ service: 'خدمة المطبخ', price: '500', duration: '', notes: '' }] });
+  await call('config:save', { ...baseConfig, cacheMinutes: 0, knowledge: 'الضمان سنة كاملة على التركيب', behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  let body = '';
+  const original = global.fetch;
+  global.fetch = async (url, options) => { body = String(options?.body || ''); return new Response(JSON.stringify({ choices: [{ message: { content: 'تمام' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await sleep(700);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.match(body, /الضمان سنة كاملة على التركيب/, 'the written knowledge reaches the provider');
+  assert.match(body, /خدمة المطبخ/, 'the facts table reaches the provider');
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /prompt\.built/);
+  const line = text.split('\n').filter(row => row.includes('"event":"prompt.built"')).pop();
+  assert.match(line, /knowledgeChars/);
+  assert.match(line, /factsRows/);
+});
+
+test('each saving switch works on its own', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('instructions:save', { facts: [{ service: 'خدمة المطبخ', price: '500', duration: '', notes: '' }] });
+  await call('config:save', { ...baseConfig, cacheMinutes: 0, savings: { directFact: false }, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'موديل' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, 'بكام خدمة المطبخ؟'));
+  await sleep(900);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.equal(providerCalls, 1, 'with directFact off the model answers the price question');
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /"event":"savings"/);
 });

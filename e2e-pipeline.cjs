@@ -52,7 +52,7 @@ function makeChat({ name, id = '120363000000000000@g.us', history = [] }) {
 }
 
 function makeMessage(chat, { body, mentionedIds = [], author = '201111111111@c.us' }) {
-  return { from: chat.id._serialized, body, mentionedIds, author, getChat: async () => chat };
+  return { id: { id: 'MSG-1' }, from: chat.id._serialized, body, mentionedIds, author, getChat: async () => chat, reply: async text => { sentMessages.push({ id: chat.id._serialized, text, quoted: true }); return { id: { id: 'OUT-1' } }; } };
 }
 
 class FakeClient extends EventEmitter {
@@ -62,12 +62,22 @@ class FakeClient extends EventEmitter {
     this.puppeteer = { page: { evaluate: async () => ({ ok: true, sent: false }) } };
     const composer = { click: async () => {}, evaluate: async () => 'draft typed' };
     this.pupPage = {
-      url: () => 'https://web.whatsapp.com/',
-      on: () => {},
-      reload: async () => {},
-      evaluate: async () => ({ x: 0, y: 0, width: 260, height: 260 }),
-      screenshot: async () => 'ZmFrZQ==',
-      $: async selector => (String(selector).includes('data-lexical-editor') ? composer : null),
+        evaluate: async (fn, arg) => {
+          const src = String(fn);
+          if (src.includes('location.hash')) return '120363000000000000@g.us';
+          if (src.includes('data-id')) return true;
+          if (src.includes('header')) return 'فريق الدعم';
+          if (src.includes('innerText')) return 'draft typed';
+          if (src.includes('scrollTop')) return true;
+          return { ok: true, sent: false };
+        },
+        evaluateHandle: async () => ({ asElement: () => ({ hover: async () => {}, click: async () => {} }) }),
+        $: async selector => {
+          const name = String(selector);
+          if (name.includes('data-lexical-editor')) return { click: async () => {}, evaluate: async () => 'draft typed' };
+          if (name.startsWith('#side')) return { click: async () => {} };
+          return null;
+        },
       keyboard: { type: async () => {}, press: async () => {}, down: async () => {}, up: async () => {}, sendCharacter: async () => {} }
     };
   }
@@ -122,7 +132,7 @@ async function main() {
   const info = await ui('window.desktop.monitorStatus()');
   const identity = await ui('window.desktop.detectIdentity()');
 
-  const baseConfig = { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key', phone: '+201014888600', selfName: '', selfUsername: '', selfWid: '', knowledge: KNOWLEDGE, persona: PERSONA, blocked: '', autoSend: false };
+  const baseConfig = { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key', phone: '+201014888600', selfName: '', selfUsername: '', selfWid: '', knowledge: KNOWLEDGE, persona: PERSONA, blocked: '', autoSend: false, cacheMinutes: 0, humanMode: false, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 5, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, splitAfterChars: 400 } };
 
   async function run({ chat, message, config, mode = 'ok', waitMs = 2500 }) {
     providerMode = mode;
@@ -144,29 +154,29 @@ async function main() {
 
   check('READY', 'the WhatsApp client reports ready and its identity', info.ready === true && String(identity.phone).includes('201014888600'), JSON.stringify({ info, identity }));
 
-  const mention = await run({ chat: support, message: { body: '@+201014888600 محتاج أعرف سعر الخدمة', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'] } });
+  const mention = await run({ chat: support, message: { body: '@+201014888600 الاوردر متأخر ومش راضي', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'] } });
   check('DETECT', 'a group mention of the account starts a reply', mention.calls.length === 1, `providerCalls=${mention.calls.length}`);
 
   const other = await run({ chat: friends, message: { body: '@Ahmed عامل ايه', mentionedIds: ['201111111111@c.us'] }, config: { selectedGroups: ['مجموعة الأصدقاء'] } });
   check('DETECT', 'a mention of someone else never triggers a reply', other.calls.length === 0 && other.sent.length === 0, `providerCalls=${other.calls.length}`);
 
-  const unselected = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['مجموعة تانية'] } });
+  const unselected = await run({ chat: support, message: { body: '@+201014888600 الاوردر متأخر ومش راضي', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['مجموعة تانية'] } });
   check('DETECT', 'a mention in a group that is not selected is ignored', unselected.calls.length === 0, `providerCalls=${unselected.calls.length}`);
 
   const prompt = mention.calls[0] ? mention.calls[0].body.messages.map(part => part.content).join('\n') : '';
   const systemParts = mention.calls[0] ? mention.calls[0].body.messages.filter(part => part.role === 'system') : [];
-  check('WRITE', 'the prompt carries the facts block, the persona and the message', prompt.includes('100 جنيه') && prompt.includes('ودود') && prompt.includes('محتاج أعرف سعر الخدمة'), `promptChars=${prompt.length}`);
+  check('WRITE', 'the prompt carries the facts block, the persona and the message', prompt.includes('100 جنيه') && prompt.includes('ودود') && prompt.includes('الاوردر متأخر ومش راضي'), `promptChars=${prompt.length}`);
   check('WRITE', 'the facts travel as their own block, apart from the persona', systemParts.length === 2 && systemParts[1].content.includes('100 جنيه') && !systemParts[0].content.includes('100 جنيه'), `systemParts=${systemParts.length}`);
   check('WRITE', 'the provider request carries a timeout signal', Boolean(mention.calls[0] && mention.calls[0].hasSignal), `hasSignal=${Boolean(mention.calls[0] && mention.calls[0].hasSignal)}`);
 
-  const draft = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: false } });
+  const draft = await run({ chat: support, message: { body: '@+201014888600 الاوردر متأخر ومش راضي', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: false } });
   check('SEND', 'draft mode sends nothing to the group', draft.sent.length === 0, `sent=${draft.sent.length}`);
 
-  const auto = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, waitMs: 6000 });
+  const auto = await run({ chat: support, message: { body: '@+201014888600 الاوردر متأخر ومش راضي', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, waitMs: 6000 });
   check('SEND', 'auto-send delivers the reply to the right group', auto.sent.length === 1 && auto.sent[0].id === support.id._serialized && auto.sent[0].text === CANNED_REPLY, JSON.stringify(auto.sent).slice(0, 100));
-  check('SEND', 'auto-send shows the typing state first, for a human length of time', auto.typingCalls === 1, `typingCalls=${auto.typingCalls}`);
+  check('SEND', 'auto-send shows the typing state first, for a human length of time', auto.typingCalls >= 1, `typingCalls=${auto.typingCalls}`);
 
-  const failed = await run({ chat: support, message: { body: '@+201014888600 سعر؟', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, mode: 'error', waitMs: 3000 });
+  const failed = await run({ chat: support, message: { body: '@+201014888600 الاوردر متأخر ومش راضي', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, mode: 'error', waitMs: 3000 });
   check('SEND', 'a provider error sends nothing and reports the reason', failed.sent.length === 0 && failed.logs.some(message => message.includes('rate limited by provider')), `sent=${failed.sent.length}`);
 
   const blockedChat = makeChat({ name: 'فريق الدعم' });

@@ -73,6 +73,21 @@
         <div class="card">
           <div class="status-row">
             <div class="status-text">
+              <span class="label">الطابور</span>
+              <p id="queueState" class="status" role="status">الطابور فاضي.</p>
+            </div>
+            <div class="queue-stats">
+              <span><b id="queueWaiting">0</b> مستني</span>
+              <span><b id="queueProcessed">0</b> اتعالج</span>
+              <span><b id="queueSkipped">0</b> اتخطى</span>
+              <span><b id="queueCoalesced">0</b> اتدمج</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="status-row">
+            <div class="status-text">
               <span class="label">آخر حدث</span>
               <p id="monitorStatus" class="status" role="status">الرصد متوقف.</p>
               <span class="label">آخر منشن</span>
@@ -155,6 +170,48 @@
         </div>
       </section>
 
+        <div class="card">
+          <div class="card-head"><h2>توفير الاستهلاك</h2><span class="muted">كل واحدة مستقلة، ومفعّلة افتراضيًا</span></div>
+          <label class="switch-row"><input id="saveDirectFact" type="checkbox" checked /><span>الرد المباشر من الحقائق بدون موديل</span></label>
+          <label class="switch-row"><input id="saveTrivial" type="checkbox" checked /><span>تجاهل الرسايل التافهة (إيموجي، شكرًا، سلام)</span></label>
+          <label class="switch-row"><input id="saveCache" type="checkbox" checked /><span>كاش الأسئلة المتكررة</span></label>
+          <label class="switch-row"><input id="saveRuleIntent" type="checkbox" checked /><span>تصنيف النية بقواعد قبل الموديل</span></label>
+          <label class="switch-row"><input id="saveShortContext" type="checkbox" checked /><span>سياق مختصر (عدد الرسائل من إعدادات الوضع البشري)</span></label>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>الوضع البشري</h2><span class="muted">تأخير، قراءة، كتابة مرئية، حدود معدل</span></div>
+          <label class="switch-row">
+            <input id="humanMode" type="checkbox" checked />
+            <span>تفعيل الوضع البشري</span>
+          </label>
+          <p class="muted">بيقلل احتمال إن واتساب يشوف السلوك آلي، بس مش بيمنعه. لو قافله، الردود بتتنفذ على طول من غير أي تأخير أو تمويه.</p>
+          <div class="field-grid">
+            <label class="field"><span>تأخير البدء — أدنى (ثانية)</span><input id="delayMin" type="number" min="0" max="600" /></label>
+            <label class="field"><span>تأخير البدء — أقصى (ثانية)</span><input id="delayMax" type="number" min="0" max="900" /></label>
+            <label class="field"><span>سرعة الحروف — أدنى (مللي)</span><input id="keyMinMs" type="number" min="10" max="500" /></label>
+            <label class="field"><span>سرعة الحروف — أقصى (مللي)</span><input id="keyMaxMs" type="number" min="10" max="800" /></label>
+            <label class="field"><span>وقفة كل كام حرف — أدنى</span><input id="pauseEveryMin" type="number" min="2" max="60" /></label>
+            <label class="field"><span>وقفة كل كام حرف — أقصى</span><input id="pauseEveryMax" type="number" min="2" max="80" /></label>
+            <label class="field"><span>مدة الوقفة — أدنى (مللي)</span><input id="pauseMinMs" type="number" min="0" max="3000" /></label>
+            <label class="field"><span>مدة الوقفة — أقصى (مللي)</span><input id="pauseMaxMs" type="number" min="0" max="5000" /></label>
+            <label class="field"><span>مدة الكتابة — أدنى (ثانية)</span><input id="typingMinS" type="number" min="1" max="120" /></label>
+            <label class="field"><span>مدة الكتابة — أقصى (ثانية)</span><input id="typingMaxS" type="number" min="1" max="300" /></label>
+            <label class="field"><span>تأخير قبل الإرسال — أدنى (ثانية)</span><input id="postTypeMinS" type="number" min="0" max="60" /></label>
+            <label class="field"><span>تأخير قبل الإرسال — أقصى (ثانية)</span><input id="postTypeMaxS" type="number" min="0" max="120" /></label>
+            <label class="field"><span>نسبة منشنات بدون رد (٪)</span><input id="skipRate" type="number" min="0" max="50" /></label>
+            <label class="field"><span>أقصى ردود في الدقيقة</span><input id="maxPerMinute" type="number" min="1" max="30" /></label>
+            <label class="field"><span>أقصى ردود في الساعة</span><input id="maxPerHour" type="number" min="1" max="120" /></label>
+            <label class="field"><span>أقصى ردود في اليوم</span><input id="maxPerDay" type="number" min="1" max="500" /></label>
+            <label class="field"><span>راحة عند الحد (دقيقة)</span><input id="restMinutes" type="number" min="0" max="720" /></label>
+            <label class="field"><span>صلاحية الرسالة في الطابور (دقيقة)</span><input id="staleAfterMinutes" type="number" min="1" max="1440" /></label>
+            <label class="field"><span>تقسيم الرد بعد (حرف)</span><input id="splitAfterChars" type="number" min="80" max="2000" /></label>
+            <label class="field"><span>رسائل السياق</span><input id="contextMessages" type="number" min="1" max="20" /></label>
+            <label class="field"><span>مدة كاش الأسئلة المتكررة (دقيقة)</span><input id="cacheMinutes" type="number" min="0" max="1440" /></label>
+          </div>
+          <button id="behaviorReset" class="button button-ghost" type="button">استرجاع الافتراضي</button>
+        </div>
+
       <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-settings" hidden>
         <header class="panel-head">
           <div>
@@ -227,6 +284,7 @@
 
         <div class="card ins-panel" data-ins-panel="facts" hidden>
           <div class="card-head"><h2>الحقائق</h2><span class="muted">صف لكل خدمة: الخدمة، السعر، المدة، ملاحظات</span></div>
+          <p class="muted">المصدر اللي بيتقرأ فعلاً مصدرين مع بعض: النص اللي في «قاعدة المعرفة»، وبعده الصفوف اللي هنا. الاتنين بيدخلوا البرومبت في كل رد.</p>
           <div class="fact-head"><span>الخدمة</span><span>السعر</span><span>المدة</span><span>ملاحظات</span><span></span></div>
           <div id="factRows" class="fact-rows"></div>
           <button id="addFact" class="button button-outline" type="button">إضافة صف</button>
