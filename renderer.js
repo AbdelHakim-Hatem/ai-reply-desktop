@@ -213,7 +213,22 @@ function renderWaStatus(status) {
   const error = $('waError');
   if (status.error) { error.hidden = false; error.textContent = status.error; } else { error.hidden = true; error.textContent = ''; }
   const box = $('qrBox');
-  if (status.qrImage) { $('qrImage').src = status.qrImage; box.hidden = false; } else { box.hidden = true; $('qrImage').removeAttribute('src'); }
+  const empty = $('waEmpty');
+  if (status.qrImage) {
+    $('qrImage').src = status.qrImage;
+    box.hidden = false;
+    empty.hidden = true;
+  } else {
+    box.hidden = true;
+    $('qrImage').removeAttribute('src');
+    empty.hidden = false;
+    const message = status.phase === 'waiting_qr'
+      ? 'الكود ظهر في نافذة واتساب. امسحه من تليفونك: الإعدادات ← الأجهزة المرتبطة.'
+      : status.phase === 'starting' || status.phase === 'loading'
+        ? 'بيفتح واتساب ويب…'
+        : 'لسه مش متصل. دوس «فتح واتساب» وامسح الكود من تليفونك.';
+    empty.querySelector('p').textContent = message;
+  }
 }
 
 $('restartQr').addEventListener('click', async () => {
