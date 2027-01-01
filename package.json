@@ -1,6 +1,6 @@
 {
   "name": "ai-reply-desktop",
-  "version": "1.0.10",
+  "version": "1.0.0",
   "description": "Desktop WhatsApp Web AI reply assistant",
   "main": "main.cjs",
   "scripts": {
@@ -15,10 +15,11 @@
     "electron-builder": "^26.0.12"
   },
   "build": {
-    "appId": "local.ai.reply.desktop",
+    "appId": "com.aireply.desktop",
     "productName": "AI Reply Desktop",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "files": [
       "main.cjs",
@@ -30,9 +31,47 @@
     ],
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility"
     }
+  },
+  "author": {
+    "name": "AbdelHakim Nasef",
+    "email": "abdelhakimnasef28@gmail.com"
   }
 }
