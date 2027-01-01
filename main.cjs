@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, safeStorage, shell } = require('electron');
 const fsSync = require('node:fs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const instructionsLib = require('./instructions.cjs');
 
 const providers = {
   groq: { name: 'Groq', endpoint: 'https://api.groq.com/openai/v1/chat/completions', models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'], defaultModel: 'openai/gpt-oss-120b' },
@@ -93,21 +94,24 @@ async function generateReply(config, message, context, groupName = '') {
   const provider = providers[config.provider] || providers.groq;
   const key = config.apiKey || sessionApiKey;
   if (!key) throw new Error('اكتب مفتاح API واحفظ الإعدادات.');
-  if (!config.knowledge?.trim() || !config.persona?.trim()) throw new Error('أكمل مصدر المعلومات والشخصية في الإعدادات.');
-  const system = `اكتب ردًا طبيعيًا ومختصرًا والتزم بمصدر المعلومات. لا تخترع تفاصيل. أخرج نص الرد فقط.\n\nمصدر المعلومات:\n${config.knowledge}\n\nالشخصية وطريقة الرد:\n${config.persona}`;
-  const user = `المجموعة: ${groupName || 'غير محددة'}\nالسياق:\n${context || 'لا يوجد'}\n\nالرسالة المطلوب الرد عليها:\n${message}`;
+  const { instructions } = instructionsLib.load(app.getPath('userData'));
+  const plan = instructionsLib.buildPlan({ instructions, message, context, groupName });
+  if (plan.fallback) {
+    await logEvent('reply.fallback', { intent: plan.intent, reason: 'not-in-facts', message: String(message).slice(0, 120) });
+    return { text: plan.fallback, intent: plan.intent, fallback: true };
+  }
   const model = config.model || provider.defaultModel;
   const signal = AbortSignal.timeout(AI_TIMEOUT_MS);
   if (config.provider === 'anthropic') {
-    const data = await callProvider(provider, { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: 900, system, messages: [{ role: 'user', content: user }] }) }, signal);
+    const data = await callProvider(provider, { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: 900, system: [{ type: 'text', text: plan.system }, { type: 'text', text: plan.factsBlock }], messages: [...plan.examples, { role: 'user', content: plan.user }] }) }, signal);
     const reply = data.content?.filter(item => item.type === 'text').map(item => item.text).join('\n').trim();
     if (!reply) throw new Error('المزود رجّع ردًا فارغًا.');
-    return reply;
+    return { text: reply, intent: plan.intent, fallback: false };
   }
-  const data = await callProvider(provider, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, temperature: 0.65, max_tokens: 900, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, signal);
+  const data = await callProvider(provider, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, temperature: 0.65, max_tokens: 900, messages: [{ role: 'system', content: plan.system }, { role: 'system', content: plan.factsBlock }, ...plan.examples, { role: 'user', content: plan.user }] }) }, signal);
   const reply = data.choices?.[0]?.message?.content?.trim();
   if (!reply) throw new Error('المزود رجّع ردًا فارغًا.');
-  return reply;
+  return { text: reply, intent: plan.intent, fallback: false };
 }
 
 async function testApi(config) {
@@ -141,6 +145,7 @@ let qrWatchdog = null;
 let pageProbe = null;
 let pageProbeStop = null;
 let lastSelfSendAt = 0;
+let lastDraft = null;
 const sentIds = new Set();
 // WhatsApp now hands out LID identifiers (@lid) next to phone ids (@c.us). The
 // account's own LID is learned from its own messages and used for mentions.
@@ -368,6 +373,14 @@ async function startWhatsApp({ plan } = {}) {
     if (message?.fromMe !== true) return;
     if (message.author) selfLids.add(String(message.author));
     if (message.from) selfLids.add(String(message.from));
+    if (lastDraft && String(message.from || '') === lastDraft.chatId && Date.now() - lastDraft.at < 30 * 60 * 1000) {
+      const finalText = String(message.body || '').trim();
+      if (finalText && finalText !== lastDraft.original.trim()) {
+        instructionsLib.appendDraft(app.getPath('userData'), { chatId: lastDraft.chatId, edited: true, original: lastDraft.original, edited_text: finalText, draftAt: new Date(lastDraft.at).toISOString() });
+        void logEvent('draft.edited', { length: finalText.length, originalLength: lastDraft.original.length });
+      }
+      lastDraft = null;
+    }
     if (Date.now() - lastSelfSendAt < 5000) return;
     if (sentIds.has(String(message.id?.id || ''))) return;
     void handleIncoming(message, 'message_create');
@@ -606,11 +619,13 @@ async function handleIncoming(message, origin = 'message') {
     emit(`منشن في ${chat.name}؛ بجهّز الرد…`);
     const context = await recentContext(chat);
     await logEvent('reply.request', { chat: chat.name, provider: config.provider, model: config.model, messageLength: String(message.body || '').length });
-    let reply;
-    try { reply = await generateReply(config, String(message.body || ''), context, chat.name); }
+    let plan;
+    try { plan = await generateReply(config, String(message.body || ''), context, chat.name); }
     catch (error) { await logError('reply.failed', error); emit(`تعذر تجهيز الرد: ${error.message}`); return; }
-    await logEvent('reply.received', { chat: chat.name, length: reply.length });
-    const result = await deliverReply(chat, reply, config.autoSend === true);
+    await logEvent('reply.received', { chat: chat.name, length: plan.text.length, intent: plan.intent, fallback: plan.fallback === true });
+    const draft = instructionsLib.appendDraft(app.getPath('userData'), { chat: chat.name, chatId: String(message.from || ''), intent: plan.intent, fallback: plan.fallback === true, incoming: String(message.body || '').slice(0, 500), original: plan.text });
+    const result = await deliverReply(chat, plan.text, config.autoSend === true);
+    if (!result.sent) lastDraft = { id: draft.at, chatId: String(message.from || ''), original: plan.text, at: Date.now() };
     await logEvent('reply.delivered', { chat: chat.name, ...result });
     if (!result.ok) { emit(`تعذرت كتابة الرد في ${chat.name}: ${result.error || 'سبب غير معروف'}`); return; }
     emit(result.sent ? `اترسل الرد في ${chat.name}.` : `اتكتب رد كمسودة في ${chat.name}.`);
@@ -632,6 +647,27 @@ ipcMain.handle('whatsapp:identity', async () => detectIdentity());
 ipcMain.handle('ai:test', (_event, config) => testApi(config));
 ipcMain.handle('monitor:status', () => ({ active: monitorEnabled, ready: waReady }));
 ipcMain.handle('logs:path', () => ({ dir: logDirPath(), file: logFilePath() }));
+ipcMain.handle('instructions:load', () => {
+  const loaded = instructionsLib.load(app.getPath('userData'));
+  return { ...loaded, path: instructionsLib.instructionsPath(app.getPath('userData')), defaults: instructionsLib.defaultInstructions() };
+});
+ipcMain.handle('instructions:save', async (_event, raw) => {
+  const instructions = instructionsLib.save(app.getPath('userData'), raw);
+  await logEvent('instructions.save', { facts: instructions.facts.length, forbidden: instructions.forbidden.length, examples: instructions.examples.length });
+  return { ok: true, instructions };
+});
+ipcMain.handle('instructions:reset', async () => {
+  const instructions = instructionsLib.reset(app.getPath('userData'));
+  await logEvent('instructions.reset');
+  return { ok: true, instructions };
+});
+ipcMain.handle('drafts:list', () => instructionsLib.readDrafts(app.getPath('userData')).slice(-200).reverse());
+ipcMain.handle('drafts:export', async () => {
+  const result = instructionsLib.exportDrafts(app.getPath('userData'), path.join(app.getPath('userData'), 'exports'));
+  await logEvent('drafts.export', { total: result.total, edited: result.edited });
+  return { ok: true, ...result };
+});
+ipcMain.handle('drafts:open', async () => { const dir = path.join(app.getPath('userData'), 'exports'); await fs.mkdir(dir, { recursive: true }); const error = await shell.openPath(dir); return { ok: !error, error, dir }; });
 ipcMain.handle('logs:open', async () => { await fs.mkdir(logDirPath(), { recursive: true }); const error = await shell.openPath(logDirPath()); return { ok: !error, error }; });
 ipcMain.handle('monitor:set', async (_event, enabled) => {
   if (!enabled) { monitorEnabled = false; emit('تم إيقاف الرصد.'); await logEvent('monitor.stop'); return { active: false }; }

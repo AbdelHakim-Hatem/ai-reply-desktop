@@ -117,6 +117,14 @@ test('starting the monitor before WhatsApp is connected explains itself', async 
   await assert.rejects(() => call('monitor:set', true), /افتح واتساب/);
 });
 
+test('the instructions file carries the facts the replies are built on', async () => {
+  const saved = await call('instructions:save', { facts: [{ service: 'الخدمة', price: '100 جنيه', duration: '3 أيام', notes: '' }] });
+  assert.equal(saved.ok, true);
+  const loaded = await call('instructions:load');
+  assert.equal(loaded.instructions.facts[0].price, '100 جنيه');
+  assert.ok(loaded.path.endsWith('instructions.json'));
+});
+
 test('connecting reports the WhatsApp identity', async () => {
   const info = await call('whatsapp:open');
   await sleep(100);
@@ -274,7 +282,7 @@ test('a mention that arrives as an @lid id is still recognised as mine', async (
   let providerCalls = 0;
   const original = global.fetch;
   global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'تمام' } }] }), { status: 200 }); };
-  client.emit('message', makeMessage(chat, 'محتاج السعر', ['176295975637044@lid'], '176295975637044@lid'));
+  client.emit('message', makeMessage(chat, 'بكام الخدمة؟', ['176295975637044@lid'], '176295975637044@lid'));
   for (let attempt = 0; attempt < 40; attempt += 1) { if (providerCalls) break; await sleep(100); }
   global.fetch = original;
   await call('monitor:set', false);
