@@ -80,6 +80,7 @@ class FakeClient extends EventEmitter {
   }
   async destroy() {}
   async getChats() { return fakeChats; }
+  async getContactLidAndPhone(ids) { return (ids || []).map(id => ({ lid: String(id), pn: '201014888600' })); }
   async sendMessage(id, text) { sentMessages.push({ id, text }); }
 }
 

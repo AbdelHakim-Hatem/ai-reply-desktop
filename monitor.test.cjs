@@ -30,6 +30,7 @@ class FakeClient extends EventEmitter {
   }
   async initialize() { setImmediate(() => this.emit('ready')); }
   async getChats() { return fakeChats; }
+  async getContactLidAndPhone(ids) { return (ids || []).map(id => ({ lid: String(id), pn: '201014888600' })); }
   async sendMessage(id, text) { sentMessages.push({ id, text }); }
 }
 
@@ -218,4 +219,64 @@ test('the draft is typed into the composer through the live selector chain', asy
   }
   assert.match(text, /wa\.composer/);
   assert.match(text, /data-lexical-editor/);
+});
+
+test('a group mention while the monitor is off is recorded, not swallowed', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: false });
+  await call('monitor:set', false);
+  client.emit('message', makeMessage(chat, '@+201014888600 سعر؟'));
+  await sleep(250);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /message\.seen/);
+  assert.match(text, /monitor-off/);
+});
+
+test('a mention you write from your own phone arrives through message_create', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: false });
+  await call('monitor:set', true);
+  const original = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'تمام' } }] }), { status: 200 });
+  const message = { ...makeMessage(chat, '@+201014888600 سعر؟'), fromMe: true, id: { id: 'SELF-1' } };
+  client.emit('message_create', message);
+  const logFile = path.join(userData, 'logs', 'app.log');
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const text = fs.readFileSync(logFile, 'utf8');
+    if (/message_create/.test(text) && /wa\.composer/.test(text)) break;
+    await sleep(100);
+  }
+  global.fetch = original;
+  await call('monitor:set', false);
+  const text = fs.readFileSync(logFile, 'utf8');
+  assert.match(text, /"origin":"message_create"/);
+});
+
+test('a group that is not in the selected list says so in the log', async () => {
+  const chat = makeChat('جروب تاني', '120363000000000099@g.us');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: false, selectedGroups: ['فريق الدعم'] });
+  await call('monitor:set', true);
+  client.emit('message', makeMessage(chat, '@+201014888600 سعر؟'));
+  await sleep(250);
+  await call('monitor:set', false);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /group-not-selected/);
+});
+
+test('a mention that arrives as an @lid id is still recognised as mine', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: false });
+  await call('monitor:set', true);
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'تمام' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, 'محتاج السعر', ['176295975637044@lid'], '176295975637044@lid'));
+  for (let attempt = 0; attempt < 40; attempt += 1) { if (providerCalls) break; await sleep(100); }
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.equal(providerCalls, 1, 'an @lid mention of my number must start a reply');
 });
