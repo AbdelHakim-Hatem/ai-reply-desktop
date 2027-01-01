@@ -20,7 +20,13 @@ class FakeClient extends EventEmitter {
   constructor() {
     super();
     this.info = { pushname: 'AbdelHakim', wid: { user: '201014888600', _serialized: '201014888600@c.us' } };
-    this.puppeteer = { page: { evaluate: async () => ({ ok: true, sent: false }) } };
+    this.puppeteer = {
+      page: {
+        evaluate: async () => ({ ok: true, sent: false }),
+        $: async selector => (String(selector).includes('data-lexical-editor') ? { click: async () => {}, evaluate: async () => 'draft typed' } : null),
+        keyboard: { type: async () => {}, press: async () => {}, down: async () => {}, up: async () => {}, sendCharacter: async () => {} }
+      }
+    };
   }
   async initialize() { setImmediate(() => this.emit('ready')); }
   async getChats() { return fakeChats; }
@@ -126,8 +132,16 @@ test('a mention in a selected group produces a reply draft and sends nothing', a
   const started = await call('monitor:set', true);
   assert.equal(started.active, true);
   sentMessages.length = 0;
+  const original = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'أهلا بيك، السعر ١٠٠ جنيه.' } }] }), { status: 200 });
   client.emit('message', makeMessage(chat, '@+201014888600 محتاج السعر'));
-  await sleep(300);
+  const logFile = path.join(userData, 'logs', 'app.log');
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const text = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+    if (/wa\.draft/.test(text)) break;
+    await sleep(100);
+  }
+  global.fetch = original;
   await call('monitor:set', false);
   assert.equal(sentMessages.length, 0, 'draft mode must not send');
 });
@@ -192,4 +206,16 @@ test('a client error reaches the technical log with its own event name', async (
   const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
   assert.match(text, /client\.error/);
   assert.match(text, /boom from the page/);
+});
+
+test('the draft is typed into the composer through the live selector chain', async () => {
+  const logFile = path.join(userData, 'logs', 'app.log');
+  let text = '';
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    text = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+    if (/wa\.composer/.test(text)) break;
+    await sleep(100);
+  }
+  assert.match(text, /wa\.composer/);
+  assert.match(text, /data-lexical-editor/);
 });

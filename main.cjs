@@ -398,20 +398,65 @@ async function recentContext(chat, limit = 8) {
   } catch (error) { await logError('context.fetch', error); return ''; }
 }
 
+// WhatsApp Web runs its composer on a Lexical editor: React/Lexical ignore
+// scripted innerText or execCommand writes, so the draft is typed with real
+// keyboard events after the composer takes focus. The selector list is ordered
+// from the current structure to the oldest one, and whatever matched is written
+// to the log so a future change is visible instead of silent.
+const COMPOSER_SELECTORS = [
+  'footer div[contenteditable="true"][data-lexical-editor="true"]',
+  'footer div[role="textbox"][contenteditable="true"]',
+  'footer div[contenteditable="true"][data-tab]',
+  'footer div[contenteditable="true"][aria-placeholder]',
+  'footer div[contenteditable="true"][title]',
+  'footer div[contenteditable="true"]',
+  'div[contenteditable="true"][data-lexical-editor="true"]'
+];
+
+async function findComposer(page) {
+  for (const selector of COMPOSER_SELECTORS) {
+    try {
+      const handle = await page.$(selector);
+      if (handle) return { selector, handle };
+    } catch {}
+  }
+  return null;
+}
+
+async function footerSnippet(page) {
+  try {
+    return await page.evaluate(() => {
+      const footer = document.querySelector('footer') || document.querySelector('#main');
+      return footer ? String(footer.outerHTML).slice(0, 600) : '';
+    });
+  } catch { return ''; }
+}
+
 async function typeDraft(text) {
   const page = waPage();
   if (!page) return { ok: false, error: 'نافذة واتساب مش مفتوحة.' };
   try {
-    return await page.evaluate(async value => {
-      const box = document.querySelector('footer [contenteditable="true"][role="textbox"], footer [contenteditable="true"][data-tab]');
-      if (!box) return { ok: false, error: 'مش لاقي مربع الكتابة في واتساب.' };
-      box.focus();
-      for (const character of [...value]) {
-        document.execCommand('insertText', false, character);
-        await new Promise(resolve => setTimeout(resolve, 20 + Math.random() * 55));
-      }
-      return { ok: true, sent: false };
-    }, text);
+    const found = await findComposer(page);
+    if (!found) {
+      const snippet = await footerSnippet(page);
+      await logEvent('wa.composer', { found: false, snippet });
+      return { ok: false, error: 'مش لاقي مربع الكتابة في واتساب. (اتسجل شكل الفوتر في اللوج)' };
+    }
+    await logEvent('wa.composer', { found: true, selector: found.selector });
+    await found.handle.click();
+    for (const character of [...text]) {
+      if (character === '\n') { await page.keyboard.down('Shift'); await page.keyboard.press('Enter'); await page.keyboard.up('Shift'); }
+      else if (character.codePointAt(0) > 0xffff) await page.keyboard.sendCharacter(character);
+      else await page.keyboard.type(character);
+      await wait(20 + Math.random() * 55);
+    }
+    let verified = false;
+    try {
+      const written = await found.handle.evaluate(node => String(node.innerText || node.textContent || ''));
+      verified = written.trim().length >= text.trim().length * 0.9;
+      await logEvent('wa.draft', { selector: found.selector, expected: text.length, written: written.length, verified });
+    } catch {}
+    return { ok: true, sent: false, verified, selector: found.selector };
   } catch (error) { await logError('draft.type', error); return { ok: false, error: error.message }; }
 }
 

@@ -60,12 +60,15 @@ class FakeClient extends EventEmitter {
     super();
     this.info = { pushname: 'AbdelHakim', wid: { user: '201014888600', _serialized: '201014888600@c.us' } };
     this.puppeteer = { page: { evaluate: async () => ({ ok: true, sent: false }) } };
+    const composer = { click: async () => {}, evaluate: async () => 'draft typed' };
     this.pupPage = {
       url: () => 'https://web.whatsapp.com/',
       on: () => {},
       reload: async () => {},
       evaluate: async () => ({ x: 0, y: 0, width: 260, height: 260 }),
-      screenshot: async () => 'ZmFrZQ=='
+      screenshot: async () => 'ZmFrZQ==',
+      $: async selector => (String(selector).includes('data-lexical-editor') ? composer : null),
+      keyboard: { type: async () => {}, press: async () => {}, down: async () => {}, up: async () => {}, sendCharacter: async () => {} }
     };
   }
   async initialize() {
