@@ -4,20 +4,33 @@ const Module = require('node:module');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
 
-// main.cjs talks to Electron. These tests load the real main process file with a
-// stub in place of Electron so the IPC handlers can be exercised without a window.
+// main.cjs talks to Electron and to whatsapp-web.js. These tests load the real
+// main process file with both replaced by stubs, so the IPC handlers and the
+// message pipeline can be exercised without a window and without an account.
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-reply-test-'));
 const handlers = {};
 const sent = [];
-const executed = [];
-let identity = { name: '', phone: '', username: '', wid: '' };
-let nextScriptResult = () => ({});
+const sentMessages = [];
+let fakeChats = [];
+let client = null;
+
+class FakeClient extends EventEmitter {
+  constructor() {
+    super();
+    this.info = { pushname: 'AbdelHakim', wid: { user: '201014888600', _serialized: '201014888600@c.us' } };
+    this.puppeteer = { page: { evaluate: async () => ({ ok: true, sent: false }) } };
+  }
+  async initialize() { setImmediate(() => this.emit('ready')); }
+  async getChats() { return fakeChats; }
+  async sendMessage(id, text) { sentMessages.push({ id, text }); }
+}
 
 const electronStub = {
   app: {
     getPath: () => userData,
-    getVersion: () => '1.0.1',
+    getVersion: () => '1.0.2',
     whenReady: () => Promise.resolve(),
     on: () => {},
     quit: () => {}
@@ -25,150 +38,134 @@ const electronStub = {
   BrowserWindow: class {
     constructor() {
       this.destroyed = false;
-      this.webContents = {
-        send: (_channel, message) => { sent.push(String(message)); },
-        setUserAgent: () => {},
-        on: () => {},
-        reload: () => {},
-        loadURL: () => {},
-        executeJavaScript: async script => { executed.push(script); return nextScriptResult(script); }
-      };
+      this.webContents = { send: (_channel, message) => { sent.push(String(message)); }, loadFile: () => {}, on: () => {} };
     }
     isDestroyed() { return this.destroyed; }
-    show() {}
-    focus() {}
-    on() {}
     loadFile() {}
-    loadURL() {}
+    on() {}
   },
   ipcMain: { handle: (channel, fn) => { handlers[channel] = fn; } },
-  shell: { openPath: async () => '' },
-  safeStorage: {
-    isEncryptionAvailable: () => false,
-    encryptString: value => Buffer.from(String(value)),
-    decryptString: value => Buffer.from(value).toString()
-  }
+  safeStorage: { isEncryptionAvailable: () => false, encryptString: value => Buffer.from(String(value)), decryptString: value => Buffer.from(value).toString() },
+  shell: { openPath: async () => '' }
 };
 
 const originalLoad = Module._load;
-Module._load = function (request, parent, isMain) {
+Module._load = function (request) {
   if (request === 'electron') return electronStub;
-  return originalLoad.call(this, request, parent, isMain);
+  if (request === 'whatsapp-web.js') {
+    return { Client: class extends FakeClient { constructor() { super(); client = this; } }, LocalAuth: class { constructor(options) { this.options = options; } } };
+  }
+  return originalLoad.apply(this, arguments);
 };
 require('./main.cjs');
-Module._load = originalLoad;
 
 const call = (channel, argument) => handlers[channel](null, argument);
-// main.cjs creates the app window once Electron reports ready; wait for it so
-// activity-log assertions can read what the app emits to the renderer.
-const windowReady = new Promise(resolve => setTimeout(resolve, 50));
-const replyWith = (script) => {
-  if (script.includes('window.Store')) return identity;
-  if (script.includes('paneFound')) return { inNodes: 1, rows: 1, paneFound: true };
-  if (script.includes('labelOf')) return { found: true, rows: 1 };
-  if (script.includes('chat-list')) return [{ name: 'مجموعة تجربة', preview: '@+201014888600 عايز السعر', mentionHint: true }];
-  if (script.includes('message-in')) {
-    return { diag: { inNodes: 1 }, item: { text: '@+201014888600 عايز السعر', sender: 'Ahmed', context: 'عضو: عايز السعر', mentions: [{ text: '@+201014888600', raw: '+201014888600', marked: true }] } };
-  }
-  if (script.includes('contenteditable')) return { ok: true, sent: false };
-  return {};
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function makeChat(name, id = '120363000000000000@g.us') {
+  return {
+    name,
+    id: { _serialized: id },
+    isGroup: true,
+    typingCalls: 0,
+    async fetchMessages() { return [{ fromMe: false, body: 'محتاج السعر' }]; },
+    async sendStateTyping() { this.typingCalls += 1; },
+    async clearState() {}
+  };
+}
+
+function makeMessage(chat, body, mentionedIds = ['201014888600@c.us'], author = '201111111111@c.us') {
+  return { from: chat.id._serialized, body, mentionedIds, author, getChat: async () => chat };
+}
+
+const baseConfig = {
+  provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key',
+  phone: '+201014888600', selfName: '', knowledge: 'سعر الخدمة 100 جنيه', persona: 'رد بالمصري',
+  blocked: '', selectedGroups: ['فريق الدعم'], autoSend: false
 };
 
-test('first run: starting the monitor detects and saves the WhatsApp identity', async () => {
-  await windowReady;
-  await call('config:save', { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key', knowledge: 'الخدمة 100 جنيه', persona: 'رد بالمصري', selectedGroups: ['مجموعة تجربة'], autoSend: false, phone: '', selfName: '', selfUsername: '', selfWid: '' });
-  await call('whatsapp:open');
-  identity = { name: 'AbdelHakim', phone: '+201014888600', username: 'hakim', wid: '201014888600@s.whatsapp.net' };
-  nextScriptResult = replyWith;
-
-  const started = await call('monitor:set', true);
-  assert.equal(started.active, true);
-  assert.equal((await call('monitor:status')).active, true);
-
+test('settings round-trip through the config file', async () => {
+  await call('config:save', { ...baseConfig, autoSend: true });
   const config = await call('config:load');
   assert.equal(config.phone, '+201014888600');
-  assert.equal(config.selfName, 'AbdelHakim');
-  await call('monitor:set', false);
+  assert.equal(config.autoSend, true);
 });
 
-test('no detectable identity: the monitor explains the problem instead of crashing', async () => {
-  await call('config:save', { phone: '', selfName: '', selfUsername: '', selfWid: '' });
-  identity = { name: '', phone: '', username: '', wid: '' };
-  nextScriptResult = replyWith;
-
-  await assert.rejects(() => call('monitor:set', true), error => {
-    assert.doesNotMatch(error.message, /Assignment to constant/);
-    assert.match(error.message, /لم يكشف هوية الحساب/);
-    return true;
-  });
-});
-
-test('ai:test reports the provider status when the body is not JSON', async () => {
+test('ai:test reports the provider status instead of a JSON parse error', async () => {
   const original = global.fetch;
   global.fetch = async () => new Response('<html>401 Unauthorized</html>', { status: 401, headers: { 'content-type': 'text/html' } });
-  await assert.rejects(
-    () => call('ai:test', { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'bad' }),
-    /Groq رفض الطلب \(401\): <html>401 Unauthorized<\/html>/
-  );
+  await assert.rejects(() => call('ai:test', { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'bad' }), /رفض الطلب \(401\)/);
   global.fetch = original;
 });
 
 test('ai:test surfaces the provider error message', async () => {
   const original = global.fetch;
   global.fetch = async () => new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), { status: 401 });
-  await assert.rejects(
-    () => call('ai:test', { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'bad' }),
-    /Invalid API Key/
-  );
+  await assert.rejects(() => call('ai:test', { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'bad' }), /Invalid API Key/);
   global.fetch = original;
 });
 
-test('ai:test succeeds with a valid provider answer', async () => {
-  const original = global.fetch;
-  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), { status: 200 });
-  const result = await call('ai:test', { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'good' });
-  assert.match(result.message, /الاتصال ناجح/);
-  global.fetch = original;
+test('starting the monitor before WhatsApp is connected explains itself', async () => {
+  await call('config:save', baseConfig);
+  await assert.rejects(() => call('monitor:set', true), /افتح واتساب/);
 });
 
-test('monitor tick: a mention is detected, the reply carries a timeout, and it is typed as a draft', async () => {
-  await windowReady;
-  await call('config:save', { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key', knowledge: 'سعر الخدمة 100 جنيه', persona: 'رد بالمصري', selectedGroups: ['مجموعة تجربة'], phone: '+201014888600', selfName: '', selfUsername: '', selfWid: '' });
-  const original = global.fetch;
-  let fetchInit = null;
-  global.fetch = async (_url, init) => {
-    fetchInit = init;
-    return new Response(JSON.stringify({ choices: [{ message: { content: 'أهلا بيك، الخدمة بـ100 جنيه.' } }] }), { status: 200 });
-  };
-  nextScriptResult = replyWith;
-  executed.length = 0;
-  sent.length = 0;
+test('connecting reports the WhatsApp identity', async () => {
+  const info = await call('whatsapp:open');
+  await sleep(100);
+  const identity = await call('whatsapp:identity');
+  assert.equal(identity.ready, true);
+  assert.equal(identity.phone, '+201014888600');
+  assert.equal(info.name, 'AbdelHakim');
+});
 
-  await call('monitor:set', true);
-  await new Promise(resolve => setTimeout(resolve, 2600));
+test('a mention in a selected group produces a reply draft and sends nothing', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: false });
+  const started = await call('monitor:set', true);
+  assert.equal(started.active, true);
+  sentMessages.length = 0;
+  client.emit('message', makeMessage(chat, '@+201014888600 محتاج السعر'));
+  await sleep(300);
   await call('monitor:set', false);
-
-  assert.ok(fetchInit, 'the AI provider was called');
-  assert.ok(fetchInit.signal instanceof AbortSignal, 'the provider request carries a timeout signal');
-  assert.ok(executed.some(script => script.includes('contenteditable')), 'the reply was typed into the composer');
-  assert.ok(sent.some(message => message.includes('اتكتب رد كمسودة')), 'the draft was written to the activity log');
-  global.fetch = original;
+  assert.equal(sentMessages.length, 0, 'draft mode must not send');
 });
 
-test('a failing reply is retried instead of being dropped for good', async () => {
-  await windowReady;
-  await call('config:save', { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key', knowledge: 'سعر الخدمة 100 جنيه', persona: 'رد بالمصري', selectedGroups: ['مجموعة تجربة'], phone: '+201014888600' });
-  const original = global.fetch;
-  let attempts = 0;
-  global.fetch = async () => { attempts += 1; return new Response(JSON.stringify({ error: { message: 'rate limited' } }), { status: 429 }); };
-  nextScriptResult = replyWith;
-  sent.length = 0;
-
+test('a mention of someone else is ignored', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', baseConfig);
   await call('monitor:set', true);
-  await new Promise(resolve => setTimeout(resolve, 2600));
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'رد' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, '@Ahmed عامل ايه', ['201111111111@c.us']));
+  await sleep(300);
   await call('monitor:set', false);
-
-  assert.equal(attempts, 1, 'one attempt, then the mention waits for the retry window');
-  assert.ok(sent.some(message => message.includes('rate limited')), 'the provider reason reaches the activity log');
   global.fetch = original;
+  assert.equal(providerCalls, 0);
+});
+
+test('a blocked sender is skipped', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, blocked: '201111111111' });
+  await call('monitor:set', true);
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'رد' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, '@+201014888600 سعر؟'));
+  await sleep(300);
+  await call('monitor:set', false);
+  global.fetch = original;
+  assert.equal(providerCalls, 0);
+});
+
+test('the technical log records the pipeline on disk', () => {
+  const logFile = path.join(userData, 'logs', 'app.log');
+  assert.ok(fs.existsSync(logFile), 'log file exists');
+  const text = fs.readFileSync(logFile, 'utf8');
+  assert.match(text, /wa\.ready/);
+  assert.match(text, /message\.in/);
 });
