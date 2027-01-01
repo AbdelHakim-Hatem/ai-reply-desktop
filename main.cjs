@@ -475,7 +475,7 @@ async function startWhatsApp({ plan } = {}) {
     const current = await readConfig().catch(() => ({}));
     await resolveSelfIds().catch(error => logError('wa.identity', error));
     const ids = waInfo();
-    await logEvent('wa.config', { monitor: monitorEnabled, groups: current.selectedGroups || [], autoSend: current.autoSend === true, phone: normalizeDigits(current.phone), selfName: current.selfName || '', provider: current.provider || '', wid: ids.wid, lid: ids.lid, pushname: ids.name });
+    await logEvent('wa.config', { monitorAtConnect: monitorEnabled, groups: current.selectedGroups || [], autoSend: current.autoSend === true, phone: normalizeDigits(current.phone), selfName: current.selfName || '', provider: current.provider || '', wid: ids.wid, lid: ids.lid, pushname: ids.name });
     clearTimeout(qrWatchdog); qrWatchdog = null;
     emitWa({ phase: 'ready', qrImage: '', detail: 'واتساب جاهز والرصد يقدر يبدأ.' });
     void logEvent('wa.ready', waInfo());
@@ -765,50 +765,105 @@ async function scrollToMessage(page, messageId) {
 // The draft has to land in the conversation the message came from. The chat is
 // opened first and the active conversation is read back from the page; nothing
 // is typed until the two match.
+// Search the sidebar by the chat's own name. The id never appears in the UI,
+// so the name is what a person would use, and the search result count is logged.
+async function searchAndOpenByName(page, name) {
+  const selectors = [
+    '#side div[contenteditable="true"][data-tab="3"]',
+    '#side [role="textbox"][contenteditable="true"]',
+    '#side div[contenteditable="true"]',
+    '#side input[type="text"]'
+  ];
+  for (const selector of selectors) {
+    let box = null;
+    try { box = await page.$(selector); } catch {}
+    if (!box) continue;
+    try {
+      await box.click();
+      await wait(200);
+      await page.keyboard.type(name, { delay: 40 });
+      await wait(900);
+      const found = await page.evaluate(target => {
+        const rows = [...document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"], #pane-side li')];
+        const matching = rows.filter(row => String(row.innerText || '').includes(target));
+        if (!matching.length) return { results: 0, clicked: false };
+        matching[0].click();
+        return { results: matching.length, clicked: true };
+      }, name);
+      const results = Number(found && found.results) || 0;
+      const clicked = Boolean(found && found.clicked);
+      return { ok: clicked, results, reason: clicked ? '' : 'no-result', selector };
+    } catch (error) { await logError('chat.search', error); }
+  }
+  return { ok: false, results: 0, reason: 'no-search-box' };
+}
+
+// The direct route: the page itself can be told which chat to show.
+async function openByHash(page, chatId) {
+  try {
+    await page.evaluate(id => { location.hash = `#/chat/${id}`; return true; }, chatId);
+  } catch (error) { await logError('chat.hash', error); return { ok: false, activeId: '' }; }
+  const landed = await waitForActiveChat(page, chatId);
+  return { ok: landed.ok, activeId: landed.active };
+}
+
+// The draft has to land in the conversation the message came from, and the id
+// is not shown anywhere in the interface, so every step is tried and timed: the
+// library's own open, then the name in the sidebar search, then direct routing.
 async function openChatFor(chat) {
   const page = waPage();
   const chatId = String(chat?.id?._serialized || '');
   const targetId = chatId;
-  if (!page) return { ok: false, reason: 'no-page', targetId, activeId: '' };
-  if (!chatId) return { ok: false, reason: 'no-chat-id', targetId: '', activeId: '' };
+  const startedAt = Date.now();
+  const note = async (step, extra = {}) => {
+    await logEvent('chat.open.step', { chat: String(chat?.name || ''), step, ms: Date.now() - startedAt, ...extra });
+  };
+  if (!page) return { ok: false, reason: 'no-page', targetId, activeId: '', name: String(chat?.name || '') };
+  if (!chatId) return { ok: false, reason: 'no-chat-id', targetId: '', activeId: '', name: String(chat?.name || '') };
+  let name = String(chat?.name || '').trim();
+  if (!name && waClient && typeof waClient.getChatById === 'function') {
+    try {
+      const fresh = await waClient.getChatById(chatId);
+      if (fresh && fresh.name) name = String(fresh.name).trim();
+    } catch (error) { await logError('chat.name', error); }
+  }
   await learnLidPair(chatId);
   const before = await activeChatId(page);
-  if (sameChatId(before, chatId)) return { ok: true, already: true, targetId, activeId: before };
+  if (sameChatId(before, chatId)) {
+    await note('already-open', { activeId: before });
+    return { ok: true, already: true, targetId, activeId: before, name };
+  }
   let active = before;
   try {
     if (typeof chat.open === 'function') {
       await chat.open();
       const opened = await waitForActiveChat(page, chatId);
-      if (opened.ok) return { ok: true, via: 'chat.open', targetId, activeId: opened.active };
+      await note('library-open', { ok: opened.ok, activeId: opened.active });
+      if (opened.ok) return { ok: true, via: 'chat.open', targetId, activeId: opened.active, name };
       active = opened.active || active;
+    } else {
+      await note('library-open', { ok: false, skipped: 'no-open-method' });
     }
-  } catch (error) { await logError('chat.open', error); }
-  const name = String(chat.name || '').trim();
-  const searchSelectors = ['#side div[contenteditable="true"][data-tab="3"]', '#side [role="textbox"][contenteditable="true"]', '#side div[contenteditable="true"]'];
-  for (const selector of searchSelectors) {
-    try {
-      const box = await page.$(selector);
-      if (!box) continue;
-      await box.click();
-      await page.keyboard.type(name, { delay: 40 });
-      await wait(900);
-      const clicked = await page.evaluate(target => {
-        const rows = [...document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"], #pane-side li')];
-        const row = rows.find(item => String(item.innerText || '').includes(target));
-        if (!row) return false;
-        row.click();
-        return true;
-      }, name);
-      if (!clicked) continue;
-      const landed = await waitForActiveChat(page, chatId);
-      if (landed.ok) return { ok: true, via: 'search', targetId, activeId: landed.active };
-      active = landed.active || active;
-      // Last resort: the page gave no id at all and the header is exactly this chat.
-      const header = await page.evaluate(() => String(document.querySelector('#main header')?.innerText || '').trim().slice(0, 120));
-      if (!active && header && header === name) return { ok: true, via: 'search-name', targetId, activeId: '' };
-    } catch (error) { await logError('chat.search', error); }
+  } catch (error) {
+    await logError('chat.open', error);
+    await note('library-open', { ok: false, error: String(error?.message || error) });
   }
-  return { ok: false, reason: 'not-opened', targetId, activeId: active };
+  if (name) {
+    const search = await searchAndOpenByName(page, name);
+    let landed = { ok: false, active: search.activeId || '' };
+    if (search.ok) landed = await waitForActiveChat(page, chatId);
+    await note('search', { ok: landed.ok, results: search.results, clicked: search.ok, reason: search.reason || '', activeId: landed.active || '', selector: search.selector || '' });
+    if (landed.ok) return { ok: true, via: 'search', targetId, activeId: landed.active, name };
+    active = landed.active || active;
+  } else {
+    await note('search', { ok: false, reason: 'no-name' });
+  }
+  const routed = await openByHash(page, chatId);
+  await note('hash', { ok: routed.ok, activeId: routed.activeId || '' });
+  if (routed.ok) return { ok: true, via: 'hash', targetId, activeId: routed.activeId, name };
+  active = routed.activeId || active;
+  await note('give-up', { activeId: active, name });
+  return { ok: false, reason: 'not-opened', targetId, activeId: active, name };
 }
 
 // Reply-to-message: the quoted chip only appears when the message is answered
@@ -864,7 +919,7 @@ async function typeDraft(chat, message, text, behavior = BEHAVIOR_DEFAULTS) {
         reason: 'wrong-chat',
         error: `target=${target || 'unknown'} active=${active || 'unknown'}`
       });
-      return { ok: false, error: 'مقدرتش أفتح المحادثة الصح، فوقفت من غير ما أكتب في مكان غلط.' };
+      return { ok: false, reason: 'wrong-chat', error: 'مقدرتش أفتح المحادثة الصح، فوقفت من غير ما أكتب في مكان غلط.' };
     }
     await logEvent('chat.opened', { chat: chat?.name || '', via: opened.via || (opened.already ? 'already-open' : ''), chatId: String(chat?.id?._serialized || ''), 'chat.targetId': opened.targetId || '', 'chat.activeId': opened.activeId || '' });
     const messageId = String(message?.id?.id || '');
@@ -928,7 +983,7 @@ function splitReply(text, limit) {
 // The fast route: nothing is typed in the window. The reply goes out through
 // the library and is logged as its own route so the log never implies a
 // visible send that did not happen.
-async function sendFast(chat, message, text) {
+async function sendFast(chat, message, text, via = 'fast') {
   let sentOk = false;
   const quoted = typeof message?.reply === 'function';
   try {
@@ -937,9 +992,9 @@ async function sendFast(chat, message, text) {
     sentOk = true;
   } catch (error) { await logError('send.fast', error); }
   lastSelfSendAt = Date.now();
-  await logEvent('send.via', { via: 'fast', quoted, ok: sentOk });
+  await logEvent('send.via', { via, quoted, ok: sentOk });
   if (!sentOk) throw new Error('مقدرتش أبعت الرد.');
-  return { ok: true, sent: true, via: 'fast', quoted };
+  return { ok: true, sent: true, via, quoted };
 }
 
 async function pressEnterAndVerify(page) {
@@ -965,7 +1020,19 @@ async function deliverReply(chat, message, text, autoSend, behavior = BEHAVIOR_D
   for (let index = 0; index < parts.length; index += 1) {
     const part = parts[index];
     const composed = await typeDraft(chat, index === 0 ? message : null, part, behavior);
-    if (!composed.ok) return composed;
+    if (!composed.ok) {
+      // The conversation could not be opened, but the reply belongs to it: it
+      // goes out through the direct route instead of being lost. Nothing is
+      // typed anywhere else, so it can never land in the wrong chat.
+      if (autoSend && composed.reason === 'wrong-chat') {
+        await logEvent('reply.wrong_chat', { chat: chat?.name || '', chatId: String(chat?.id?._serialized || ''), via: 'store-fallback', part: index + 1, parts: parts.length });
+        const rest = parts.slice(index).join('\n');
+        const sent = await sendFast(chat, message, rest, 'store-fallback');
+        if (parts.length > 1) await logEvent('reply.parts', { parts: parts.length, ms: Date.now() - startedAt, via: sent.via });
+        return { ...sent, quoted };
+      }
+      return composed;
+    }
     quoted = quoted || composed.quoted === true;
     if (!autoSend) return { ...composed, sent: false, via: 'ui' };
     await wait(randomBetween(behavior.postTypeMinMs ?? 1000, behavior.postTypeMaxMs ?? 2000));
@@ -1210,7 +1277,7 @@ ipcMain.handle('drafts:export', async () => {
 ipcMain.handle('drafts:open', async () => { const dir = path.join(app.getPath('userData'), 'exports'); await fs.mkdir(dir, { recursive: true }); const error = await shell.openPath(dir); return { ok: !error, error, dir }; });
 ipcMain.handle('logs:open', async () => { await fs.mkdir(logDirPath(), { recursive: true }); const error = await shell.openPath(logDirPath()); return { ok: !error, error }; });
 ipcMain.handle('monitor:set', async (_event, enabled) => {
-  if (!enabled) { monitorEnabled = false; emit('تم إيقاف الرصد.'); await logEvent('monitor.stop'); return { active: false }; }
+  if (!enabled) { monitorEnabled = false; emit('تم إيقاف الرصد.'); await logEvent('monitor.stop'); await logEvent('wa.state', { monitor: false, ready: waReady }); return { active: false }; }
   const config = await readConfig();
   if (!waClient || !waReady) throw new Error('افتح واتساب واستنى لحد ما يبقى جاهز الأول.');
   if (!config.selectedGroups?.length) throw new Error('اعمل جرد للمجموعات وحدد المجموعات المسموح بها.');
@@ -1230,6 +1297,7 @@ ipcMain.handle('monitor:set', async (_event, enabled) => {
   emit(`بدأ الرصد على ${config.selectedGroups.length} مجموعة.`);
   const behavior = behaviorOf(config);
   await logEvent('wa.behavior', { ...behavior, humanMode: behavior.humanMode, visibleTyping: behavior.visibleTyping !== false });
+  await logEvent('wa.state', { monitor: monitorEnabled, ready: waReady, groups: (config.selectedGroups || []).length });
   await logEvent('monitor.start', { groups: config.selectedGroups, groupIds: config.selectedGroupIds || [], provider: config.provider, model: config.model, autoSend: config.autoSend === true, wid: waInfo().wid, lid: waInfo().lid, selfLids: [...selfLids], phone: normalizeDigits(config.phone), selfName: config.selfName || '' });
   return { active: true };
 });

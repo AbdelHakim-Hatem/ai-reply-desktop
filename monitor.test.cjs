@@ -607,7 +607,16 @@ test('the chat guard logs both ids and keeps the message when the wrong chat is 
   assert.equal(row['chat.activeId'], '120363000000000099@g.us');
   assert.equal(row.targetDigits, '120363000000000000');
   assert.equal(row.activeDigits, '120363000000000099');
-  assert.equal(sentMessages.length, 0, 'nothing is typed or sent in the wrong chat');
+  assert.doesNotMatch(text, /"event":"wa\.composer"/, 'nothing is typed into the wrong chat window');
+  assert.match(text, /"event":"reply\.wrong_chat"/);
+  const steps = text.split('\n').filter(row => row.includes('"event":"chat.open.step"'));
+  assert.ok(steps.length >= 3, `every open step is logged, got ${steps.length}`);
+  assert.ok(steps.some(row => /"step":"hash"/.test(row)), 'the direct route is tried and logged');
+  assert.ok(steps.some(row => /"step":"give-up"/.test(row)), 'the give-up is logged with both ids');
+  const sendLine = text.split('\n').filter(row => row.includes('"event":"send.via"')).pop() || '{}';
+  assert.equal(JSON.parse(sendLine).via, 'store-fallback', 'the reply still goes out, by the direct route');
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].id, '120363000000000000@g.us', 'it goes to the chat the message came from');
   const attention = fs.readFileSync(path.join(userData, 'attention.jsonl'), 'utf8');
   assert.match(attention, /"reason":"wrong-chat"/);
 });
