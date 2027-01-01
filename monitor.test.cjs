@@ -280,3 +280,12 @@ test('a mention that arrives as an @lid id is still recognised as mine', async (
   await call('monitor:set', false);
   assert.equal(providerCalls, 1, 'an @lid mention of my number must start a reply');
 });
+
+test('the account identity is resolved and logged at connect time, with no hard coded ids', async () => {
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /wa\.identity/);
+  const line = text.split('\n').filter(row => row.includes('"event":"wa.identity"')).pop() || '';
+  assert.match(line, /201014888600@c\.us/, 'the wid comes from the library');
+  const source = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
+  assert.equal(/201014888600|201063706100|176295975637044/.test(source), false, 'no account id is hard coded in main.cjs');
+});
