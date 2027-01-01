@@ -8,68 +8,173 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><span class="brand-mark">و</span><div><h1>مساعد واتساب</h1><p>يرصد المنشنات ويرد من معلوماتك</p></div></div>
-    <div class="button-row"><button id="openWhatsApp" class="button button-outline">فتح واتساب</button><button id="reloadWhatsApp" class="button button-outline">إعادة تحميل واتساب</button></div>
-  </header>
-
-  <nav class="tabs" role="tablist" aria-label="أقسام التطبيق">
-    <button class="tab active" id="tabButton-monitoring" role="tab" aria-selected="true" aria-controls="tab-monitoring" data-tab="monitoring">الرصد والرد</button>
-    <button class="tab" id="tabButton-groups" role="tab" aria-selected="false" aria-controls="tab-groups" data-tab="groups">المجموعات</button>
-    <button class="tab" id="tabButton-knowledge" role="tab" aria-selected="false" aria-controls="tab-knowledge" data-tab="knowledge">قاعدة المعرفة</button>
-    <button class="tab" id="tabButton-settings" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">إعدادات AI</button>
-  </nav>
-
-  <main class="page">
-    <section id="tab-monitoring" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-monitoring">
-      <div class="page-heading"><h2>رصد رسائل المجموعات</h2><p>البرنامج يراقب المجموعات اللي اخترتها. لما يلاقي رقمك في رسالة، يقرأها ويجهز ردًا من قاعدة المعرفة.</p></div>
-      <div class="instructions"><b>طريقة العمل</b><ol><li>افتح واتساب وسجّل الدخول.</li><li>اختار المجموعات من تبويب «المجموعات» واحفظها.</li><li>اضغط بدء الرصد. البرنامج يفتح المجموعة عند المنشن ويجهز الرد.</li></ol></div>
-      <div class="monitor-controls">
-        <label class="mode-control"><input id="autoSend" type="checkbox"><span><strong id="sendModeTitle">وضع المسودة</strong><small id="sendModeText">بعد المنشن، يكتب الرد في واتساب ويتركه للمراجعة.</small></span></label>
-        <button id="toggleMonitor" class="button button-primary">ابدأ الرصد</button>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark">و</span>
+        <div class="brand-text"><strong>مساعد واتساب</strong><small>ردود من معلوماتك</small></div>
       </div>
-      <p id="monitorStatus" class="status" role="status"></p>
-      <div class="log-heading"><h3>سجل النشاط</h3><span>محفوظ محليًا · يعرض آخر 300 حدث</span></div>
-      <ol id="activityLog" class="activity-log"><li class="empty-log">لسه مفيش نشاط. افتح واتساب وابدأ الرصد.</li></ol>
-      <div class="caution"><b>معلومة مهمة</b><p>الرصد يفحص معاينات المجموعات المختارة، وقد يفتح محادثة ويعلّم الرسالة كمقروءة. وضع الإرسال يضغط زر الإرسال تلقائيًا بعد تجهيز الرد.</p></div>
-    </section>
 
-    <section id="tab-groups" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-groups" hidden>
-      <div class="page-heading"><h2>المجموعات المسموح بها</h2><p>اختار هنا المحادثات التي تريد أن يراقبها البرنامج. الجرد يعرض المحادثات الظاهرة حاليًا في واتساب.</p></div>
-      <div class="button-row"><button id="scanGroups" class="button button-outline">جرد المحادثات</button><button id="saveGroups" class="button button-outline">حفظ الاختيار</button></div>
-      <p id="groupsStatus" class="status" role="status"></p>
-      <div id="groups" class="groups"><p class="muted">افتح واتساب ثم اضغط جرد المحادثات.</p></div>
-      <p class="field-help">لو المجموعة مش ظاهرة في القائمة، افتحها أو حمّلها في واتساب ثم أعد الجرد.</p>
-    </section>
+      <nav class="nav" role="tablist" aria-label="أقسام التطبيق">
+        <button class="tab active" id="tabButton-monitoring" role="tab" aria-selected="true" aria-controls="tab-monitoring" data-tab="monitoring">
+          <span>الرصد والرد</span><small>الحالة وسجل النشاط</small>
+        </button>
+        <button class="tab" id="tabButton-groups" role="tab" aria-selected="false" aria-controls="tab-groups" data-tab="groups">
+          <span>المجموعات</span><small>اللي البرنامج يتابعها</small>
+        </button>
+        <button class="tab" id="tabButton-knowledge" role="tab" aria-selected="false" aria-controls="tab-knowledge" data-tab="knowledge">
+          <span>قاعدة المعرفة</span><small>الحقائق وطريقة الرد</small>
+        </button>
+        <button class="tab" id="tabButton-settings" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">
+          <span>إعدادات AI</span><small>المزود والمفتاح</small>
+        </button>
+      </nav>
 
-    <section id="tab-knowledge" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-knowledge" hidden>
-      <div class="page-heading"><h2>قاعدة المعرفة وطريقة الرد</h2><p>الحقائق هنا تحدد ما يعرفه المساعد. الشخصية تحدد كيف يصيغ الرد.</p></div>
-      <div class="instructions"><b>١. الحقائق والمعلومات</b><p>أضف الخدمات والأسعار والسياسات التي تريد للمساعد الاعتماد عليها.</p></div>
-      <label>ملفات قاعدة المعرفة<input id="knowledgeFiles" type="file" multiple accept=".txt,.md,.csv,.json"></label>
-      <small id="knowledgeFileStatus" class="file-status">TXT وMD وCSV وJSON، حتى 500 KB للملف.</small>
-      <label>المعلومات<textarea id="knowledge" rows="8" placeholder="الخدمات، الأسعار، مواعيد العمل، السياسات…"></textarea></label>
-      <div class="instructions"><b>٢. الشخصية والتعليمات</b><p>حدد الدور والنبرة وطول الرد. لا تضع أسعارًا أو حقائق هنا؛ اكتبها في القسم السابق.</p></div>
-      <label>ملفات تعليمات الشخصية<input id="personaFiles" type="file" multiple accept=".txt,.md,.csv,.json"></label>
-      <small id="personaFileStatus" class="file-status">TXT وMD وCSV وJSON، حتى 500 KB للملف.</small>
-      <label>الشخصية وطريقة الرد<textarea id="persona" rows="5" placeholder="مثال: ممثل خدمة عملاء، يكتب بالمصري الودود وباختصار.">أنت ممثل خدمة عملاء. اكتب بالمصري بشكل طبيعي ومختصر. لا تخترع معلومات، واسأل للتوضيح عند الحاجة.</textarea></label>
-    </section>
+      <div class="sidebar-foot">
+        <button id="openWhatsApp" class="button button-ghost">فتح واتساب</button>
+        <button id="reloadWhatsApp" class="button button-ghost">إعادة تحميل واتساب</button>
+      </div>
+    </aside>
 
-    <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-settings" hidden>
-      <div class="page-heading"><h2>إعدادات مزود الذكاء الاصطناعي</h2><p>اختار الخدمة والموديل، ثم أضف مفتاح API ورقم واتساب الذي يبحث عنه الرصد.</p></div>
-      <div class="form-grid"><label>المزود<select id="provider"></select></label><label>الموديل<select id="model"></select></label></div>
-      <p class="field-help">الموديل لازم يكون متاحًا لمفتاح API بتاعك.</p>
-      <label>مفتاح API<input id="apiKey" type="password" autocomplete="new-password" placeholder="مفتاح المزود المختار"></label>
-      <p class="field-help">يُحفظ مشفرًا محليًا إذا كان تشفير النظام متاحًا؛ وإلا يُطلب ثانية عند تشغيل البرنامج.</p>
-      <label>اسمك أو اسم المستخدم في واتساب<input id="selfName" placeholder="الاسم الظاهر أو @username" autocomplete="off"></label>
-      <div class="button-row"><button id="detectIdentity" class="button button-outline">التقاط هويتي من واتساب</button></div>
-      <p class="field-help">يلتقط الاسم والرقم إن أتاحتهما جلسة واتساب. لا يرد البرنامج إلا إذا طابقت هوية المنشن حسابك.</p>
-      <label>رقمك بصيغة دولية<input id="phone" inputmode="tel" placeholder="مثال: +2010…"></label>
-      <label>أشخاص ممنوع تجهيز رد لهم <span class="optional">اسم أو رقم في كل سطر</span><textarea id="blocked" rows="5" placeholder="اسم أو رقم لكل شخص"></textarea></label>
-      <div class="button-row settings-actions"><button id="save" class="button button-primary">حفظ الإعدادات</button><button id="testApi" class="button button-outline">اختبار مفتاح API</button></div>
-      <p class="field-help">الاختبار يرسل طلبًا قصيرًا للمزود للتحقق من المفتاح والموديل؛ لا يرسل رسائل واتساب.</p>
-      <span id="saveStatus" class="status" role="status"></span>
-    </section>
-  </main>
+    <main class="content">
+      <section id="tab-monitoring" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-monitoring">
+        <header class="panel-head">
+          <div>
+            <h1>الرصد والرد</h1>
+            <p>البرنامج يتابع المجموعات اللي اخترتها، ولما حد يشير لرقمك بيقرأ الرسالة ويجهّز رد من معلوماتك.</p>
+          </div>
+          <div class="state">
+            <span class="pill pill-idle" id="statePill">الرصد متوقف</span>
+            <small id="stateHint">افتح واتساب واختار المجموعات الأول</small>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="status-row">
+            <div class="status-text">
+              <span class="label">آخر حدث</span>
+              <p id="monitorStatus" class="status" role="status">الرصد متوقف.</p>
+              <span class="label">آخر منشن</span>
+              <p id="lastMention" class="muted">لسه مفيش منشن.</p>
+            </div>
+            <button id="toggleMonitor" class="button button-primary">ابدأ الرصد</button>
+          </div>
+          <label class="switch">
+            <input id="autoSend" type="checkbox">
+            <span class="switch-text">
+              <strong id="sendModeTitle">وضع المسودة</strong>
+              <small id="sendModeText">بعد المنشن، يكتب الرد في واتساب ويتركه للمراجعة.</small>
+            </span>
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>سجل النشاط</h2>
+            <span class="muted">آخر 300 حدث · محفوظ محليًا</span>
+          </div>
+          <ol id="activityLog" class="log"><li class="empty-log">لسه مفيش نشاط. افتح واتساب وابدأ الرصد.</li></ol>
+        </div>
+
+        <p class="footnote">الرصد يفحص معاينات المجموعات المختارة، وقد يفتح محادثة ويعلّم الرسالة كمقروءة. وضع الإرسال يضغط زر الإرسال تلقائيًا بعد تجهيز الرد.</p>
+      </section>
+
+      <section id="tab-groups" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-groups" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>المجموعات</h1>
+            <p>اختار المحادثات اللي البرنامج يتابعها. الجرد يعرض المحادثات الظاهرة حاليًا في واتساب.</p>
+          </div>
+          <div class="button-row">
+            <button id="scanGroups" class="button button-outline">جرد المحادثات</button>
+            <button id="saveGroups" class="button button-primary">حفظ الاختيار</button>
+          </div>
+        </header>
+        <div class="card">
+          <p id="groupsStatus" class="status" role="status"></p>
+          <div id="groups" class="groups"><p class="muted">افتح واتساب ثم اضغط جرد المحادثات.</p></div>
+          <p class="footnote">لو المجموعة مش ظاهرة في القائمة، افتحها أو حمّلها في واتساب ثم أعد الجرد.</p>
+        </div>
+      </section>
+
+      <section id="tab-knowledge" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-knowledge" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>قاعدة المعرفة</h1>
+            <p>الحقائق هنا تحدد ما يعرفه المساعد. الشخصية تحدد كيف يصيغ الرد.</p>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head"><h2>المعلومات</h2><span class="muted">الخدمات والأسعار والسياسات</span></div>
+          <label class="field">استيراد ملفات
+            <input id="knowledgeFiles" type="file" multiple accept=".txt,.md,.csv,.json">
+          </label>
+          <small id="knowledgeFileStatus" class="file-status">TXT وMD وCSV وJSON، حتى 500 KB للملف.</small>
+          <label class="field">نص المعلومات
+            <textarea id="knowledge" rows="10" placeholder="الخدمات، الأسعار، مواعيد العمل، السياسات…"></textarea>
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>الشخصية وطريقة الرد</h2><span class="muted">الدور والنبرة وطول الرد</span></div>
+          <label class="field">استيراد ملفات
+            <input id="personaFiles" type="file" multiple accept=".txt,.md,.csv,.json">
+          </label>
+          <small id="personaFileStatus" class="file-status">TXT وMD وCSV وJSON، حتى 500 KB للملف.</small>
+          <label class="field">تعليمات الشخصية
+            <textarea id="persona" rows="5" placeholder="مثال: ممثل خدمة عملاء، يكتب بالمصري الودود وباختصار.">أنت ممثل خدمة عملاء. اكتب بالمصري بشكل طبيعي ومختصر. لا تخترع معلومات، واسأل للتوضيح عند الحاجة.</textarea>
+          </label>
+          <p class="footnote">لا تحط أسعار أو حقائق هنا؛ مكانها في قسم المعلومات.</p>
+        </div>
+      </section>
+
+      <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tabButton-settings" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>إعدادات AI</h1>
+            <p>اختار المزود والموديل، أضف المفتاح، وحدد الرقم اللي الرصد بيدور عليه.</p>
+          </div>
+          <div class="button-row">
+            <button id="testApi" class="button button-outline">اختبار المفتاح</button>
+            <button id="save" class="button button-primary">حفظ الإعدادات</button>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head"><h2>المزود</h2><span class="muted">Groq أو OpenAI أو Anthropic</span></div>
+          <div class="grid-2">
+            <label class="field">المزود<select id="provider"></select></label>
+            <label class="field">الموديل<select id="model"></select></label>
+          </div>
+          <label class="field">مفتاح API
+            <input id="apiKey" type="password" autocomplete="new-password" placeholder="مفتاح المزود المختار">
+          </label>
+          <p class="footnote">يُحفظ مشفرًا محليًا إذا كان تشفير النظام متاحًا؛ وإلا يُطلب ثانية عند تشغيل البرنامج.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>هوية الحساب</h2><span class="muted">الرد يحدث فقط عند منشن لهذه الهوية</span></div>
+          <div class="grid-2">
+            <label class="field">الاسم الظاهر أو @username<input id="selfName" placeholder="الاسم الظاهر أو @username" autocomplete="off"></label>
+            <label class="field">رقمك بصيغة دولية<input id="phone" inputmode="tel" placeholder="مثال: +2010…"></label>
+          </div>
+          <div class="button-row">
+            <button id="detectIdentity" class="button button-outline">التقاط هويتي من واتساب</button>
+          </div>
+          <p class="footnote">يلتقط الاسم والرقم إن أتاحتهما جلسة واتساب. البرنامج لا يرد إلا إذا طابقت هوية المنشن حسابك.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>أشخاص ممنوع الرد عليهم</h2><span class="muted">اسم أو رقم في كل سطر</span></div>
+          <label class="field">القائمة
+            <textarea id="blocked" rows="5" placeholder="اسم أو رقم لكل شخص"></textarea>
+          </label>
+          <span id="saveStatus" class="status" role="status"></span>
+        </div>
+      </section>
+    </main>
+  </div>
   <script src="renderer.js"></script>
 </body>
 </html>
