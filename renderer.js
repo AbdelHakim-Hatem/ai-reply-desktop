@@ -79,6 +79,13 @@ function collectConfig() {
     blocked: $('blocked').value,
     autoSend: $('autoSend').checked,
     humanMode: $('humanMode').checked,
+    savings: {
+      directFact: $('saveDirectFact').checked,
+      trivialSkip: $('saveTrivial').checked,
+      cacheHit: $('saveCache').checked,
+      ruleIntent: $('saveRuleIntent').checked,
+      shortContext: $('saveShortContext').checked
+    },
     behavior: {
       replyDelayMinMs: Math.round((Number($('delayMin').value) || 0) * 1000),
       replyDelayMaxMs: Math.round((Number($('delayMax').value) || 0) * 1000),
@@ -87,8 +94,21 @@ function collectConfig() {
       maxPerDay: Number($('maxPerDay').value) || 60,
       restMinutes: Number($('restMinutes').value) || 60,
       splitAfterChars: Number($('splitAfterChars').value) || 220,
-      staleAfterMinutes: Number($('staleAfterMinutes').value) || 10
-    }
+      staleAfterMinutes: Number($('staleAfterMinutes').value) || 10,
+      keyMinMs: Number($('keyMinMs').value) || 40,
+      keyMaxMs: Number($('keyMaxMs').value) || 140,
+      pauseEveryMin: Number($('pauseEveryMin').value) || 8,
+      pauseEveryMax: Number($('pauseEveryMax').value) || 15,
+      pauseMinMs: Number($('pauseMinMs').value) || 200,
+      pauseMaxMs: Number($('pauseMaxMs').value) || 600,
+      typingMinMs: (Number($('typingMinS').value) || 3) * 1000,
+      typingMaxMs: (Number($('typingMaxS').value) || 45) * 1000,
+      postTypeMinMs: (Number($('postTypeMinS').value) || 1) * 1000,
+      postTypeMaxMs: (Number($('postTypeMaxS').value) || 2) * 1000,
+      maxPerMinute: Number($('maxPerMinute').value) || 3
+    },
+    contextMessages: Number($('contextMessages').value) || 4,
+    cacheMinutes: Number($('cacheMinutes').value) || 0
   };
 }
 async function persistConfig() {
@@ -122,6 +142,25 @@ async function load() {
 
 function renderBehavior(current) {
   const behavior = current.behavior || {};
+  const savings = current.savings || {};
+  $('saveDirectFact').checked = savings.directFact !== false;
+  $('saveTrivial').checked = savings.trivialSkip !== false;
+  $('saveCache').checked = savings.cacheHit !== false;
+  $('saveRuleIntent').checked = savings.ruleIntent !== false;
+  $('saveShortContext').checked = savings.shortContext !== false;
+  $('keyMinMs').value = behavior.keyMinMs ?? 40;
+  $('keyMaxMs').value = behavior.keyMaxMs ?? 140;
+  $('pauseEveryMin').value = behavior.pauseEveryMin ?? 8;
+  $('pauseEveryMax').value = behavior.pauseEveryMax ?? 15;
+  $('pauseMinMs').value = behavior.pauseMinMs ?? 200;
+  $('pauseMaxMs').value = behavior.pauseMaxMs ?? 600;
+  $('typingMinS').value = Math.round((behavior.typingMinMs ?? 3000) / 1000);
+  $('typingMaxS').value = Math.round((behavior.typingMaxMs ?? 45000) / 1000);
+  $('postTypeMinS').value = Math.round((behavior.postTypeMinMs ?? 1000) / 1000);
+  $('postTypeMaxS').value = Math.round((behavior.postTypeMaxMs ?? 2000) / 1000);
+  $('maxPerMinute').value = behavior.maxPerMinute ?? 3;
+  $('contextMessages').value = current.contextMessages ?? 4;
+  $('cacheMinutes').value = current.cacheMinutes ?? 60;
   $('humanMode').checked = current.humanMode !== false;
   $('delayMin').value = Math.round((behavior.replyDelayMinMs ?? 5000) / 1000);
   $('delayMax').value = Math.round((behavior.replyDelayMaxMs ?? 25000) / 1000);
@@ -132,6 +171,24 @@ function renderBehavior(current) {
   $('splitAfterChars').value = behavior.splitAfterChars ?? 220;
   $('staleAfterMinutes').value = behavior.staleAfterMinutes ?? 10;
 }
+
+$('behaviorReset').addEventListener('click', async () => {
+  const fresh = { humanMode: true, savings: { directFact: true, trivialSkip: true, cacheHit: true, ruleIntent: true, shortContext: true }, behavior: {}, contextMessages: 4, cacheMinutes: 60 };
+  config = { ...config, ...fresh };
+  renderBehavior(config);
+  try { await window.desktop.save(config); setStatus('saveStatus', 'رجعت الأرقام الافتراضية واتحفظت.'); } catch (error) { setStatus('saveStatus', `تعذر الحفظ: ${error.message}`); }
+});
+
+setInterval(async () => {
+  try {
+    const status = await window.desktop.queueStatus();
+    $('queueWaiting').textContent = status.length;
+    $('queueProcessed').textContent = status.processed;
+    $('queueSkipped').textContent = status.skipped;
+    $('queueCoalesced').textContent = status.coalesced;
+    setStatus('queueState', status.current ? `بيعالج دلوقتي: ${status.current.chat}` : (status.length ? `${status.length} رسالة مستنية.` : 'الطابور فاضي.'));
+  } catch {}
+}, 2000);
 
 $('provider').addEventListener('change', () => renderModels($('provider').value, config.providers[$('provider').value].defaultModel));
 $('openWhatsApp').addEventListener('click', async () => {

@@ -492,3 +492,21 @@ test('the knowledge box and the facts table both reach the prompt, and the log p
   assert.match(line, /knowledgeChars/);
   assert.match(line, /factsRows/);
 });
+
+test('each saving switch works on its own', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('instructions:save', { facts: [{ service: 'خدمة المطبخ', price: '500', duration: '', notes: '' }] });
+  await call('config:save', { ...baseConfig, cacheMinutes: 0, savings: { directFact: false }, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  let providerCalls = 0;
+  const original = global.fetch;
+  global.fetch = async () => { providerCalls += 1; return new Response(JSON.stringify({ choices: [{ message: { content: 'موديل' } }] }), { status: 200 }); };
+  client.emit('message', makeMessage(chat, 'بكام خدمة المطبخ؟'));
+  await sleep(900);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.equal(providerCalls, 1, 'with directFact off the model answers the price question');
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /"event":"savings"/);
+});

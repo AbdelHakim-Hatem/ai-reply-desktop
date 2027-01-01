@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('desktop', {
   testApi: config => ipcRenderer.invoke('ai:test', config),
   monitor: enabled => ipcRenderer.invoke('monitor:set', enabled),
   monitorStatus: () => ipcRenderer.invoke('monitor:status'),
+  queueStatus: () => ipcRenderer.invoke('queue:status'),
   onMonitor: callback => ipcRenderer.on('monitor:status', (_event, message) => callback(message)),
   loadInstructions: () => ipcRenderer.invoke('instructions:load'),
   saveInstructions: value => ipcRenderer.invoke('instructions:save', value),

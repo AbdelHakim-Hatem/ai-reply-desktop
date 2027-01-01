@@ -136,28 +136,35 @@ async function testApi(config) {
 // Cost path: facts first, then cache, then the model. Every message records
 // whether a model call actually happened, and why.
 async function composeReply(config, message, context, groupName = '') {
+  const savings = savingsOf(config);
   const { instructions } = instructionsLib.load(app.getPath('userData'));
   const plan = instructionsLib.buildPlan({ instructions, message, context, groupName, knowledge: config.knowledge || '' });
-  await logEvent('prompt.built', { knowledgeChars: plan.knowledgeChars, factsRows: plan.factsRows, intent: plan.intent, group: groupName });
+  if (!savings.ruleIntent) plan.intent = 'smalltalk';
+  await logEvent('prompt.built', { knowledgeChars: plan.knowledgeChars, factsRows: plan.factsRows, intent: plan.intent, group: groupName, savings });
+  const used = { directFact: false, trivialSkip: false, cacheHit: false, ruleIntent: savings.ruleIntent, shortContext: savings.shortContext };
   if (plan.fallback) {
     await logEvent('llm.called', { called: false, reason: 'fallback', intent: plan.intent });
     return { text: plan.fallback, intent: plan.intent, fallback: true };
   }
-  const direct = instructionsLib.directAnswer(instructions, message, plan.intent);
+  const direct = savings.directFact ? instructionsLib.directAnswer(instructions, message, plan.intent) : '';
   if (direct) {
+    used.directFact = true;
+    await logEvent('savings', used);
     await logEvent('llm.called', { called: false, reason: 'fact-direct', intent: plan.intent });
     return { text: direct, intent: plan.intent, fallback: false, source: 'facts' };
   }
   const key = instructionsLib.questionKey(message);
   const ttl = Math.max(0, Number(config.cacheMinutes ?? 60)) * 60000;
-  const cached = answerCache.get(key);
+  const cached = savings.cacheHit ? answerCache.get(key) : null;
   if (ttl && cached && Date.now() - cached.at < ttl) {
+    used.cacheHit = true;
+    await logEvent('savings', used);
     await logEvent('llm.called', { called: false, reason: 'cache', intent: plan.intent });
     return { text: cached.text, intent: plan.intent, fallback: false, source: 'cache' };
   }
   await logEvent('llm.called', { called: true, reason: 'model', intent: plan.intent });
   const result = await generateReply(config, message, context, groupName);
-  if (ttl) answerCache.set(key, { text: result.text, at: Date.now() });
+  if (ttl && savings.cacheHit) answerCache.set(key, { text: result.text, at: Date.now() });
   return { ...result, source: 'model' };
 }
 
@@ -216,6 +223,9 @@ function enqueueJob(job) {
   return job;
 }
 let restUntil = 0;
+const SAVINGS_DEFAULTS = { directFact: true, trivialSkip: true, cacheHit: true, ruleIntent: true, shortContext: true };
+function savingsOf(config) { return { ...SAVINGS_DEFAULTS, ...(config?.savings || {}) }; }
+
 function behaviorOf(config) {
   const merged = { ...BEHAVIOR_DEFAULTS, ...(config?.behavior || {}) };
   // One switch decides whether any of this runs. Off means the plain path:
@@ -749,7 +759,7 @@ async function typeDraft(chat, message, text, behavior = BEHAVIOR_DEFAULTS) {
       else await page.keyboard.type(character);
       if (Date.now() - lastTyping > 3000) { await chat.sendStateTyping?.().catch(() => {}); lastTyping = Date.now(); }
       typed += 1;
-      if (behavior.humanMode !== false && typed >= nextPause) { await wait(randomBetween(300, 900)); typed = 0; nextPause = randomBetween(8, 15); }
+      if (behavior.humanMode !== false && typed >= nextPause) { await wait(randomBetween(200, 600)); typed = 0; nextPause = randomBetween(8, 15); }
       await wait(behavior.humanMode === false ? 0 : 40 + Math.random() * 100);
     }
     const typedMs = Date.now() - startedAt;
@@ -844,9 +854,10 @@ async function handleIncoming(message, origin = 'message') {
       return;
     }
     const behavior = behaviorOf(config);
-    if (instructionsLib.isTrivial(message.body)) {
+    if (savingsOf(config).trivialSkip && instructionsLib.isTrivial(message.body)) {
       await logEvent('message.skip', { chat: chatName, reason: 'trivial', llmCalled: false });
       await logEvent('llm.called', { called: false, reason: 'trivial' });
+      await logEvent('savings', { directFact: false, trivialSkip: true, cacheHit: false, ruleIntent: savingsOf(config).ruleIntent, shortContext: savingsOf(config).shortContext });
       return;
     }
     enqueueJob({ chatId, chat, chatName, message, body: String(message.body || ''), config, behavior, enteredAt: Date.now() });
@@ -863,9 +874,10 @@ async function processJob(job) {
   currentJob = { chatName, enteredAt: job.enteredAt, startedAt: Date.now() };
   await logEvent('queue.start', { chat: chatName, waitedMs: Date.now() - job.enteredAt });
   try {
-    if (instructionsLib.isTrivial(message.body)) {
+    if (savingsOf(config).trivialSkip && instructionsLib.isTrivial(message.body)) {
       await logEvent('message.skip', { chat: chatName, reason: 'trivial', llmCalled: false });
       await logEvent('llm.called', { called: false, reason: 'trivial' });
+      await logEvent('savings', { directFact: false, trivialSkip: true, cacheHit: false, ruleIntent: savingsOf(config).ruleIntent, shortContext: savingsOf(config).shortContext });
       return;
     }
     const ageMinutes = message.timestamp ? (Date.now() / 1000 - Number(message.timestamp)) / 60 : 0;
@@ -900,7 +912,9 @@ async function processJob(job) {
     emit(`منشن في ${chat.name}؛ هستنى ${Math.round(replyDelay / 1000)} ثانية قبل ما أبدأ.`);
     await wait(replyDelay);
     await wait(randomBetween(behavior.readPauseMinMs, behavior.readPauseMaxMs));
-    const context = await recentContext(chat, Math.max(1, Math.min(20, Number(config.contextMessages ?? 4))));
+    const savingsForContext = savingsOf(config);
+    const contextLimit = savingsForContext.shortContext ? Math.max(1, Math.min(20, Number(config.contextMessages ?? 4))) : 8;
+    const context = await recentContext(chat, contextLimit);
     await logEvent('reply.request', { chat: chat.name, provider: config.provider, model: config.model, messageLength: String(message.body || '').length });
     let plan;
     try { plan = await composeReply(config, String(message.body || ''), context, chat.name); }
