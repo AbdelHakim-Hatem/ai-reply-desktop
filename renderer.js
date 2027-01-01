@@ -61,7 +61,7 @@ function renderGroups() {
   if (!knownChats.length) { root.innerHTML = '<p class="muted">مفيش محادثات في الجرد الحالي.</p>'; return; }
   for (const chat of knownChats) {
     const label = document.createElement('label'); label.className = 'group-option';
-    const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.value = chat.name; checkbox.checked = (config.selectedGroups || []).includes(chat.name);
+    const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.value = chat.name; checkbox.dataset.id = chat.id || ''; checkbox.checked = (config.selectedGroups || []).includes(chat.name);
     const name = document.createElement('span'); name.textContent = chat.name + (chat.groupHint ? ' · مجموعة محتملة' : '');
     label.append(checkbox, name); root.append(label);
   }
@@ -151,7 +151,9 @@ $('scanGroups').addEventListener('click', async () => {
   catch (error) { setStatus('groupsStatus', error.message); }
 });
 $('saveGroups').addEventListener('click', async () => {
-  config.selectedGroups = [...$('groups').querySelectorAll('input:checked')].map(el => el.value);
+  const checked = [...$('groups').querySelectorAll('input:checked')];
+  config.selectedGroups = checked.map(el => el.value);
+  config.selectedGroupIds = checked.map(el => el.dataset.id).filter(Boolean);
   try { await window.desktop.save(config); setStatus('groupsStatus', `اتحفظت ${config.selectedGroups.length} مجموعة.`); logActivity(`اتحفظ اختيار ${config.selectedGroups.length} مجموعة.`); }
   catch (error) { setStatus('groupsStatus', error.message); }
 });

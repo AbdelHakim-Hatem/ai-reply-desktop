@@ -140,6 +140,11 @@ let monitorEnabled = false;
 let qrWatchdog = null;
 let pageProbe = null;
 let pageProbeStop = null;
+let lastSelfSendAt = 0;
+const sentIds = new Set();
+// WhatsApp now hands out LID identifiers (@lid) next to phone ids (@c.us). The
+// account's own LID is learned from its own messages and used for mentions.
+const selfLids = new Set();
 let waState = { phase: 'idle', detail: '', error: '', loading: null, browser: '', cache: '', attempt: 0, startedAt: 0, qrAt: 0, qrImage: '' };
 // Each attempt is a different theory about why the QR never showed. The last
 // one falls back to the browser Puppeteer ships with.
@@ -221,11 +226,14 @@ async function resetSession() {
 
 function waInfo() {
   const info = waClient?.info;
+  const lid = info?.lid?._serialized || info?.lid || info?.me?.lid?._serialized || '';
+  if (lid) selfLids.add(String(lid));
   return {
     ready: waReady,
     name: info?.pushname || '',
     phone: info?.wid?.user ? `+${info.wid.user}` : '',
-    wid: info?.wid?._serialized || ''
+    wid: info?.wid?._serialized || '',
+    lid: String(lid || '')
   };
 }
 
@@ -339,11 +347,30 @@ async function startWhatsApp({ plan } = {}) {
     setTimeout(() => { void captureQr(); }, 800).unref?.();
   });
   waClient.on('authenticated', () => { emitWa({ phase: 'authenticated', qrImage: '', detail: 'تم تسجيل الدخول على واتساب.' }); void logEvent('wa.authenticated'); });
-  waClient.on('ready', () => { waReady = true; clearTimeout(qrWatchdog); qrWatchdog = null; emitWa({ phase: 'ready', qrImage: '', detail: 'واتساب جاهز والرصد يقدر يبدأ.' }); void logEvent('wa.ready', waInfo()); });
+  waClient.on('ready', async () => {
+    waReady = true;
+    const current = await readConfig().catch(() => ({}));
+    const ids = waInfo();
+    await logEvent('wa.config', { monitor: monitorEnabled, groups: current.selectedGroups || [], autoSend: current.autoSend === true, phone: normalizeDigits(current.phone), selfName: current.selfName || '', provider: current.provider || '', wid: ids.wid, lid: ids.lid, pushname: ids.name });
+    clearTimeout(qrWatchdog); qrWatchdog = null;
+    emitWa({ phase: 'ready', qrImage: '', detail: 'واتساب جاهز والرصد يقدر يبدأ.' });
+    void logEvent('wa.ready', waInfo());
+  });
   waClient.on('disconnected', reason => { waReady = false; monitorEnabled = false; emitWa({ phase: 'disconnected', error: `اتفصل واتساب: ${reason}` }); void logEvent('wa.disconnected', { reason: String(reason) }); });
   waClient.on('auth_failure', message => { waReady = false; emitWa({ phase: 'failed', error: `فشل تسجيل الدخول: ${message}` }); void logError('wa.auth', new Error(String(message))); });
   waClient.on('error', error => { emitWa({ error: `خطأ من واتساب: ${error?.message || error}` }); void logError('client.error', error); });
-  waClient.on('message', message => { void handleIncoming(message); });
+  waClient.on('message', message => { void handleIncoming(message, 'message'); });
+  // Messages you write from your own phone (or the linked device) arrive as
+  // message_create with fromMe set, not as message. Without this a mention you
+  // make yourself from the phone never reaches the pipeline.
+  waClient.on('message_create', message => {
+    if (message?.fromMe !== true) return;
+    if (message.author) selfLids.add(String(message.author));
+    if (message.from) selfLids.add(String(message.from));
+    if (Date.now() - lastSelfSendAt < 5000) return;
+    if (sentIds.has(String(message.id?.id || ''))) return;
+    void handleIncoming(message, 'message_create');
+  });
   armQrWatchdog();
   watchPage();
   try {
@@ -369,7 +396,7 @@ async function restartWhatsApp({ plan } = {}) {
 async function scanGroups() {
   if (!waClient || !waReady) throw new Error('افتح واتساب واستنى لحد ما يبقى جاهز الأول.');
   const chats = await waClient.getChats();
-  return chats.filter(chat => chat.isGroup).map(chat => ({ name: chat.name, preview: '', mentionHint: false, groupHint: true }));
+  return chats.filter(chat => chat.isGroup).map(chat => ({ name: chat.name, id: chat.id?._serialized || '', preview: '', mentionHint: false, groupHint: true }));
 }
 
 async function detectIdentity() {
@@ -379,16 +406,41 @@ async function detectIdentity() {
 
 function normalizeDigits(value) { return String(value || '').replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/\D/g, ''); }
 
-function isOwnMention(message, identity, config) {
-  const phone = normalizeDigits(config.phone);
-  const ownUser = normalizeDigits(identity.wid || identity.phone);
-  const mentioned = (message.mentionedIds || []).map(id => String(id));
-  if (ownUser && mentioned.some(id => normalizeDigits(id).includes(ownUser))) return true;
-  if (phone && mentioned.some(id => normalizeDigits(id).includes(phone))) return true;
-  const body = String(message.body || '');
-  if (phone && normalizeDigits(body).includes(phone)) return true;
+async function mentionPhone(id) {
+  const client = waClient;
+  if (!client) return '';
+  try {
+    if (typeof client.getContactLidAndPhone === 'function') {
+      const rows = await client.getContactLidAndPhone([String(id)]);
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      const phone = row?.pn || row?.phone || row?.phoneNumber || '';
+      if (phone) return normalizeDigits(phone);
+    }
+  } catch (error) { await logError('mention.lid', error); }
+  try {
+    const contact = await client.getContactById(String(id));
+    const phone = contact?.number || contact?.id?.user || '';
+    if (phone) return normalizeDigits(phone);
+  } catch {}
+  return '';
+}
+
+async function isOwnMention(message, identity, config) {
+  const selfPhone = normalizeDigits(config.phone || identity.phone);
+  const selfIds = new Set([identity.wid, identity.lid, ...selfLids].filter(Boolean).map(String));
+  const mentioned = (message.mentionedIds || []).map(String);
+  if (mentioned.some(id => selfIds.has(id))) return true;
+  if (message.fromMe === true && mentioned.includes(String(message.author || ''))) return true;
+  if (selfPhone) {
+    if (mentioned.some(id => !String(id).includes('@lid') && normalizeDigits(id).includes(selfPhone))) return true;
+    for (const id of mentioned) {
+      if (!String(id).includes('@lid')) continue;
+      const phone = await mentionPhone(id);
+      if (phone && (phone === selfPhone || phone.endsWith(selfPhone) || selfPhone.endsWith(phone))) return true;
+    }
+  }
   const name = String(config.selfName || identity.name || '').trim();
-  return Boolean(name) && body.includes(`@${name}`);
+  return Boolean(name) && String(message.body || '').includes(`@${name}`);
 }
 
 async function recentContext(chat, limit = 8) {
@@ -468,22 +520,49 @@ async function deliverReply(chat, text, autoSend) {
   const typingMs = Math.min(15000, 900 + text.length * 45 + Math.random() * 1200);
   await wait(typingMs);
   await chat.clearState().catch(() => {});
-  await waClient.sendMessage(chat.id._serialized, text);
+  const sent = await waClient.sendMessage(chat.id._serialized, text);
+  lastSelfSendAt = Date.now();
+  if (sent?.id?.id) sentIds.add(String(sent.id.id));
   return { ok: true, sent: true, typingMs: Math.round(typingMs) };
 }
 
-async function handleIncoming(message) {
+async function handleIncoming(message, origin = 'message') {
   try {
-    if (!monitorEnabled) return;
     const chatId = String(message.from || '');
-    if (!chatId.endsWith('@g.us')) return;
+    const isGroup = chatId.endsWith('@g.us');
+    const mentioned = (message.mentionedIds || []).length;
+    const fromMe = message.fromMe === true;
+    await logEvent('message.seen', { origin, chatId: chatId.slice(0, 40), isGroup, fromMe, mentioned, bodyLength: String(message.body || '').length });
+    if (!isGroup) { await logEvent('message.skip', { reason: 'not-group', origin }); return; }
     const config = await readConfig();
-    if (!config.selectedGroups?.length) return;
-    const chat = await message.getChat();
-    if (!config.selectedGroups.includes(chat.name)) return;
+    const chat = await message.getChat().catch(error => { void logError('chat.get', error); return null; });
+    const chatName = chat?.name || '';
     const identity = waInfo();
-    await logEvent('message.in', { chat: chat.name, author: message.author, hasMentionIds: (message.mentionedIds || []).length });
-    if (!isOwnMention(message, identity, config)) { await logEvent('message.skip', { chat: chat.name, reason: 'not-own-mention' }); return; }
+    const mine = await isOwnMention(message, identity, config);
+    if (!monitorEnabled) {
+      await logEvent('message.skip', { reason: 'monitor-off', chat: chatName, ownMention: mine });
+      if (mine) emit(`في منشن في ${chatName || 'جروب'} بس الرصد متوقف. اضغط «ابدأ الرصد».`);
+      return;
+    }
+    const groups = (config.selectedGroups || []).map(value => String(value).trim()).filter(Boolean);
+    if (!groups.length) {
+      await logEvent('message.skip', { reason: 'no-groups-selected', chat: chatName, ownMention: mine });
+      emit('في رسالة في جروب بس مفيش مجموعة مختارة. اعمل جرد المحادثات واختار المجموعات.');
+      return;
+    }
+    const selected = groups.includes(chatName.trim()) || (config.selectedGroupIds || []).includes(chatId);
+    if (!selected) {
+      await logEvent('message.skip', { reason: 'group-not-selected', chat: chatName, selected: groups, ownMention: mine });
+      if (mine) emit(`في منشن في «${chatName}» بس المجموعة دي مش مختارة في الرصد.`);
+      return;
+    }
+    await logEvent('message.in', { chat: chatName, author: message.author, hasMentionIds: mentioned, origin, selfWid: identity.wid, selfLid: identity.lid, selfPhone: normalizeDigits(config.phone) });
+    if (!mine) {
+      const resolved = [];
+      for (const id of (message.mentionedIds || [])) resolved.push({ id: String(id), phone: String(id).includes('@lid') ? await mentionPhone(id) : normalizeDigits(id) });
+      await logEvent('message.skip', { chat: chatName, reason: 'not-own-mention', mentionedIds: (message.mentionedIds || []).map(String), resolved, selfWid: identity.wid, selfLid: identity.lid, selfLids: [...selfLids], selfPhone: normalizeDigits(config.phone), selfName: String(config.selfName || '') });
+      return;
+    }
     const blocked = String(config.blocked || '').split(/\r?\n/).map(value => value.trim()).filter(Boolean);
     const senderDigits = normalizeDigits(message.author);
     if (blocked.some(value => normalizeDigits(value) ? senderDigits.includes(normalizeDigits(value)) : String(message.author).includes(value))) {
@@ -534,7 +613,7 @@ ipcMain.handle('monitor:set', async (_event, enabled) => {
   }
   monitorEnabled = true;
   emit(`بدأ الرصد على ${config.selectedGroups.length} مجموعة.`);
-  await logEvent('monitor.start', { groups: config.selectedGroups, provider: config.provider, model: config.model, autoSend: config.autoSend === true });
+  await logEvent('monitor.start', { groups: config.selectedGroups, groupIds: config.selectedGroupIds || [], provider: config.provider, model: config.model, autoSend: config.autoSend === true, wid: waInfo().wid, lid: waInfo().lid, selfLids: [...selfLids], phone: normalizeDigits(config.phone), selfName: config.selfName || '' });
   return { active: true };
 });
 
