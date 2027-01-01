@@ -796,9 +796,10 @@ async function deliverReply(chat, message, text, autoSend, behavior = BEHAVIOR_D
   // the reply, then the message lands.
   const parts = splitReply(text, behavior.splitAfterChars);
   let sent;
+  let typingMs = 0;
   for (const [index, part] of parts.entries()) {
     await chat.sendStateTyping().catch(() => {});
-    const typingMs = Math.min(15000, 900 + part.length * 45 + Math.random() * 1200);
+    typingMs += Math.min(15000, 900 + part.length * 45 + Math.random() * 1200);
     await wait(typingMs);
     await chat.clearState().catch(() => {});
     if (index === 0 && typeof message?.reply === 'function') {
@@ -928,8 +929,11 @@ async function processJob(job) {
     if (!result.ok) { emit(`تعذرت كتابة الرد في ${chat.name}: ${result.error || 'سبب غير معروف'}`); return; }
     emit(result.sent ? `اترسل الرد في ${chat.name}.` : `اتكتب رد كمسودة في ${chat.name}.`);
   } catch (error) {
-    emit(`تعذر معالجة الرسالة: ${error.message}`);
-    await logError('message.handle', error);
+    // A failure in our own code is not an answer. Log it in full, skip the
+    // message, and never send anything to the group.
+    await logEvent('reply.error', { chat: chatName, message: String(error?.message || error), stack: String(error?.stack || '').slice(0, 1200) });
+    await logEvent('message.skip', { chat: chatName, reason: 'error', error: String(error?.message || error) });
+    emit(`حصل خطأ وأنا بجهز الرد في ${chatName}، فتخطيت الرسالة من غير ما أبعت حاجة. التفاصيل في اللوج.`);
   } finally {
     currentJob = null;
   }
@@ -956,7 +960,7 @@ async function runQueue() {
         continue;
       }
       try { await processJob(job); queueStats.processed += 1; }
-      catch (error) { await logError('queue.job', error); queueStats.skipped += 1; }
+      catch (error) { await logError('queue.job', error); await logEvent('message.skip', { chat: job.chatName, reason: 'error' }); queueStats.skipped += 1; }
       await logEvent('queue.exit', { chat: job.chatName, queued: replyQueue.length });
     }
   } finally { processingQueue = false; }

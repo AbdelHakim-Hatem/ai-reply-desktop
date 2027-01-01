@@ -510,3 +510,42 @@ test('each saving switch works on its own', async () => {
   const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
   assert.match(text, /"event":"savings"/);
 });
+
+test('an exception in the reply path skips the message and sends nothing', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: true, cacheMinutes: 0, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  sentMessages.length = 0;
+  const original = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'رد' } }] }), { status: 200 });
+  const broken = { ...makeMessage(chat, 'الاوردر متأخر ومش راضي'), reply: async () => { throw new Error('boom in reply'); } };
+  client.emit('message', broken);
+  await waitForLog(/"event":"reply\.error"/, 8000);
+  global.fetch = original;
+  await call('monitor:set', false);
+  assert.equal(sentMessages.length, 0, 'nothing is sent when the reply path throws');
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /"event":"reply\.error"/);
+  assert.match(text, /boom in reply/);
+  assert.match(text, /"reason":"error"/);
+});
+
+test('the auto-send path computes its typing time without a reference error', async () => {
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: true, cacheMinutes: 0, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0, splitAfterChars: 30 } });
+  await call('monitor:set', true);
+  sentMessages.length = 0;
+  const original = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'الاوردر في الطريق النهاردة ولو اتأخر كلمني.' } }] }), { status: 200 });
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  for (let attempt = 0; attempt < 200 && sentMessages.length === 0; attempt += 1) await sleep(100);
+  await sleep(200);
+  global.fetch = original;
+  await call('monitor:set', false);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  const errorLines = text.split('\n').filter(row => row.includes('"event":"reply.error"') && row.includes('typingMs'));
+  assert.equal(errorLines.length, 0, 'no ReferenceError on the auto-send path');
+  assert.ok(sentMessages.length >= 1);
+});

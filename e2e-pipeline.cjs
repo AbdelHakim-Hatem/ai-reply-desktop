@@ -132,7 +132,7 @@ async function main() {
   const info = await ui('window.desktop.monitorStatus()');
   const identity = await ui('window.desktop.detectIdentity()');
 
-  const baseConfig = { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key', phone: '+201014888600', selfName: '', selfUsername: '', selfWid: '', knowledge: KNOWLEDGE, persona: PERSONA, blocked: '', autoSend: false, cacheMinutes: 0, humanMode: false, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 5, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, splitAfterChars: 400 } };
+  const baseConfig = { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: 'test-key', phone: '+201014888600', selfName: '', selfUsername: '', selfWid: '', knowledge: KNOWLEDGE, persona: PERSONA, blocked: '', autoSend: false, cacheMinutes: 0, humanMode: false, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 5, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, splitAfterChars: 400, restMinutes: 0 } };
 
   async function run({ chat, message, config, mode = 'ok', waitMs = 2500 }) {
     providerMode = mode;
@@ -176,7 +176,7 @@ async function main() {
   check('SEND', 'auto-send delivers the reply to the right group', auto.sent.length === 1 && auto.sent[0].id === support.id._serialized && auto.sent[0].text === CANNED_REPLY, JSON.stringify(auto.sent).slice(0, 100));
   check('SEND', 'auto-send shows the typing state first, for a human length of time', auto.typingCalls >= 1, `typingCalls=${auto.typingCalls}`);
 
-  const failed = await run({ chat: support, message: { body: '@+201014888600 الاوردر متأخر ومش راضي', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, mode: 'error', waitMs: 3000 });
+  const failed = await run({ chat: support, message: { body: '@+201014888600 الاوردر متأخر ومش راضي', mentionedIds: ['201014888600@c.us'] }, config: { selectedGroups: ['فريق الدعم'], autoSend: true }, mode: 'error', waitMs: 9000 });
   check('SEND', 'a provider error sends nothing and reports the reason', failed.sent.length === 0 && failed.logs.some(message => message.includes('rate limited by provider')), `sent=${failed.sent.length}`);
 
   const blockedChat = makeChat({ name: 'فريق الدعم' });
