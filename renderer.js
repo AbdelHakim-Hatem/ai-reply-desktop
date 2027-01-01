@@ -112,6 +112,36 @@ $('openWhatsApp').addEventListener('click', async () => {
   try { await window.desktop.openWhatsApp(); setStatus('monitorStatus', 'واتساب اتفتح. سجّل الدخول لو طلب منك.'); logActivity('اتفتحت نافذة واتساب.'); }
   catch (error) { setStatus('monitorStatus', error.message); }
 });
+function renderWaStatus(status) {
+  if (!status) return;
+  const phases = {
+    idle: 'واتساب مقفول. اضغط «فتح واتساب».',
+    starting: 'بفتح نافذة واتساب…',
+    loading: `بيفتح واتساب ويب… ${status.loading ?? 0}%`,
+    waiting_qr: 'مستني مسح كود QR من تليفونك.',
+    authenticated: 'تم تسجيل الدخول، بجهّز الجلسة…',
+    ready: 'واتساب جاهز والرصد يقدر يبدأ.',
+    disconnected: 'واتساب اتفصل.',
+    recovering: 'بحاول تاني بعد ما الكود مظهرش…',
+    failed: 'واتساب مش قادر يوصل.'
+  };
+  const line = phases[status.phase] || status.detail || 'واتساب مقفول.';
+  setStatus('waState', status.detail || line);
+  const error = $('waError');
+  if (status.error) { error.hidden = false; error.textContent = status.error; } else { error.hidden = true; error.textContent = ''; }
+  const box = $('qrBox');
+  if (status.qrImage) { $('qrImage').src = status.qrImage; box.hidden = false; } else { box.hidden = true; $('qrImage').removeAttribute('src'); }
+}
+
+$('restartQr').addEventListener('click', async () => {
+  try { await window.desktop.restartWhatsApp(); setStatus('waState', 'بمسح الجلسة والكاش وبعيد فتح واتساب…'); logActivity('طلب إعادة تحميل كود QR.'); }
+  catch (error) { setStatus('waError', error.message); $('waError').hidden = false; logActivity(`فشلت إعادة تحميل QR: ${error.message}`); }
+});
+$('resetSession').addEventListener('click', async () => {
+  try { await window.desktop.resetWhatsAppSession(); setStatus('waState', 'اتمسحت بيانات الجلسة. اضغط «إعادة تحميل QR» وبعدها امسح الكود.'); logActivity('اتمسحت جلسة واتساب.'); }
+  catch (error) { setStatus('waError', error.message); $('waError').hidden = false; }
+});
+
 $('reloadWhatsApp').addEventListener('click', async () => {
   try { await window.desktop.reloadWhatsApp(); setStatus('monitorStatus', 'أعدت تحميل WhatsApp Web. انتظر ظهور QR أو شاشة المحادثات.'); logActivity('طلب إعادة تحميل WhatsApp Web.'); }
   catch (error) { setStatus('monitorStatus', error.message); logActivity(`فشلت إعادة تحميل واتساب: ${error.message}`); }
@@ -192,3 +222,6 @@ window.desktop.onMonitor(message => {
   logActivity(message);
 });
 load().catch(error => setStatus('saveStatus', `تعذر تحميل الإعدادات: ${error.message}`));
+
+window.desktop.onWaStatus(renderWaStatus);
+window.desktop.waStatus().then(renderWaStatus).catch(() => {});

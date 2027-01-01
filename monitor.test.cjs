@@ -169,3 +169,27 @@ test('the technical log records the pipeline on disk', () => {
   assert.match(text, /wa\.ready/);
   assert.match(text, /message\.in/);
 });
+
+test('the connection reports its phase, browser and cache mode', async () => {
+  const status = await call('whatsapp:status');
+  assert.equal(status.ready, true);
+  assert.equal(status.phase, 'ready');
+  assert.equal(status.cache, 'none');
+  assert.ok(status.browser, 'the status names the browser it launched');
+});
+
+test('resetting the session deletes the stored login folder', async () => {
+  const auth = path.join(userData, 'wwebjs-auth');
+  fs.mkdirSync(path.join(auth, 'session-default'), { recursive: true });
+  fs.writeFileSync(path.join(auth, 'session-default', 'Default'), 'x');
+  await call('whatsapp:reset');
+  assert.equal(fs.existsSync(auth), false);
+});
+
+test('a client error reaches the technical log with its own event name', async () => {
+  client.emit('error', new Error('boom from the page'));
+  await sleep(60);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.match(text, /client\.error/);
+  assert.match(text, /boom from the page/);
+});
