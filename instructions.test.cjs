@@ -79,3 +79,19 @@ test('a price written inside the service field still reaches the facts block', (
   assert.match(block, /خدمة المطبخ/);
   assert.match(block, /السعر: 500/);
 });
+
+test('the free knowledge text answers a price question on its own', () => {
+  const instructions = lib.defaultInstructions();
+  instructions.facts = [];
+  const knowledge = 'خدمة المطبخ بـ 500 ج\nالشحن 30 جنيه للتجار';
+  const plan = lib.buildPlan({ instructions, message: 'بكام خدمة المطبخ؟', knowledge });
+  assert.equal(plan.intent, 'price');
+  assert.equal(plan.fallback, '', 'the free text covers it, so no fallback');
+  const direct = lib.directAnswer(instructions, 'بكام خدمة المطبخ؟', plan.intent, knowledge);
+  assert.equal(direct.source, 'knowledge');
+  assert.equal(direct.service, 'خدمة المطبخ');
+  assert.equal(direct.text, 'خدمة المطبخ بـ 500 ج.', 'the line is used as written, with no invented unit');
+  const unknown = lib.directAnswer(instructions, 'بكام التوصيل للأسكندرية؟', 'price', knowledge);
+  assert.equal(unknown, null);
+  assert.equal(lib.buildPlan({ instructions, message: 'بكام التوصيل للأسكندرية؟', knowledge }).fallback, lib.FALLBACK_TEXT);
+});

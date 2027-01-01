@@ -443,3 +443,35 @@ $('insOpenExports').addEventListener('click', async () => {
   try { const result = await window.desktop.openDraftExports(); if (!result.ok) setStatus('insStatus', `تعذر فتح المجلد: ${result.error || ''}`); }
   catch (error) { setStatus('insStatus', `تعذر فتح المجلد: ${error.message}`); }
 });
+
+async function loadAttention() {
+  try {
+    const rows = await window.desktop.attentionList();
+    $('attentionCount').textContent = rows.length;
+    setStatus('attentionState', rows.length ? `${rows.length} رسالة محتاجة نظرة.` : 'مفيش رسائل محتاجة نظرة.');
+    const list = $('attentionList');
+    list.replaceChildren();
+    for (const row of rows) {
+      const item = document.createElement('li');
+      const meta = document.createElement('span'); meta.className = 'meta';
+      meta.textContent = `${new Date(row.at).toLocaleString('ar-EG')} · ${row.chat || ''} · ${row.reason || ''}`;
+      const body = document.createElement('span'); body.textContent = row.body || '(رسالة بدون نص)';
+      const actions = document.createElement('span'); actions.className = 'row-actions';
+      const open = document.createElement('button'); open.type = 'button'; open.textContent = 'افتح المحادثة';
+      open.addEventListener('click', async () => {
+        const result = await window.desktop.attentionOpen(row.chatId).catch(error => ({ ok: false, error: error.message }));
+        if (!result.ok) setStatus('attentionState', `تعذر فتح المحادثة: ${result.error || ''}`);
+      });
+      const replied = document.createElement('button'); replied.type = 'button'; replied.textContent = 'رديت عليها';
+      replied.addEventListener('click', async () => { await window.desktop.attentionResolve(row.at, 'replied'); void loadAttention(); });
+      const ignore = document.createElement('button'); ignore.type = 'button'; ignore.textContent = 'تجاهل';
+      ignore.addEventListener('click', async () => { await window.desktop.attentionResolve(row.at, 'ignored'); void loadAttention(); });
+      actions.append(open, replied, ignore);
+      item.append(meta, body, actions);
+      list.append(item);
+    }
+  } catch (error) { setStatus('attentionState', `تعذر تحميل الرسائل: ${error.message}`); }
+}
+$('attentionRefresh').addEventListener('click', () => void loadAttention());
+setInterval(() => { void loadAttention(); }, 15000);
+void loadAttention();
