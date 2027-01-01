@@ -1,6 +1,6 @@
 {
   "name": "ai-reply-desktop",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "Desktop WhatsApp Web AI reply assistant",
   "main": "main.cjs",
   "scripts": {

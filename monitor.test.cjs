@@ -24,6 +24,8 @@ class FakeClient extends EventEmitter {
       page: {
         evaluate: async (fn, arg) => {
           const src = String(fn);
+          if (src.includes('chat-info')) return { id: global.__activeChatId === undefined ? '120363000000000000@g.us' : global.__activeChatId, title: 'فريق الدعم', hasMain: true, hasFooter: true, composers: 1 };
+          if (src.includes('chat-diag')) return { hasMain: true, hasFooter: false, composersPage: 0, composersMain: 0, mainHtml: '<div id="main"></div>' };
           if (src.includes('location.hash')) return global.__activeChatId || '120363000000000000@g.us';
           if (src.includes('data-id')) return true;
           if (src.includes('header')) return 'فريق الدعم';
@@ -668,12 +670,14 @@ test('with visible typing on the reply opens the chat and types before sending',
   sentMessages.length = 0;
   const original = global.fetch;
   global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'الاوردر في الطريق' } }] }), { status: 200 });
-  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  const withId = { ...makeMessage(chat, 'الاوردر متأخر ومش راضي'), id: { id: 'MSG-44' } };
+  client.emit('message', withId);
   await waitForLog(/"event":"send\.via"/, 12000);
   await waitForQueueIdle();
   global.fetch = original;
   await call('monitor:set', false);
   const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  assert.doesNotMatch(text, /is not defined/, 'the message id path does not hit a missing helper');
   const line = text.split('\n').filter(row => row.includes('"event":"send.via"')).pop() || '{}';
   assert.equal(JSON.parse(line).via, 'ui');
   assert.match(text, /"event":"chat\.opened"/);

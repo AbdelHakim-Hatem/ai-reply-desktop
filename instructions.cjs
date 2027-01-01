@@ -246,6 +246,26 @@ function parseKnowledge(knowledge) {
     .filter(item => item.service);
 }
 
+// The direct answer is only a saving when the question names the thing exactly.
+// A partial word match is not enough: those questions go to the model.
+function literalFact(instructions, message) {
+  const text = normalizeArabic(message);
+  if (!text) return null;
+  return (instructions?.facts || []).find(row => {
+    const service = normalizeArabic(row.service);
+    return service.length >= 3 && text.includes(service);
+  }) || null;
+}
+
+function literalKnowledge(knowledge, message) {
+  const text = normalizeArabic(message);
+  if (!text) return null;
+  return parseKnowledge(knowledge).find(row => {
+    const service = normalizeArabic(row.service);
+    return service.length >= 3 && text.includes(service);
+  }) || null;
+}
+
 function matchKnowledge(knowledge, message) {
   const words = tokens(message);
   if (!words.length) return null;
@@ -277,9 +297,8 @@ function questionKey(message) { return tokens(message).sort().join(' '); }
 // built from the stored row itself.
 function directAnswer(instructions, message, intent, knowledge = '') {
   if (intent !== 'price' && intent !== 'request') return null;
-  const matched = matchFacts(instructions, message);
-  if (matched.length) {
-    const row = matched[0];
+  const row = literalFact(instructions, message);
+  if (row) {
     if (intent === 'price' && !row.price && !/\d/.test(String(row.service || ''))) return null;
     const parts = [row.service];
     if (row.price) parts.push(`السعر ${row.price}`);
@@ -287,7 +306,7 @@ function directAnswer(instructions, message, intent, knowledge = '') {
     if (row.notes) parts.push(row.notes);
     return { text: `${parts.filter(Boolean).join(' — ')}.`, source: 'row', service: row.service, price: row.price || '' };
   }
-  const fromText = matchKnowledge(knowledge, message);
+  const fromText = literalKnowledge(knowledge, message);
   if (fromText) {
     // Written exactly as the user wrote it: no unit is invented.
     return { text: `${fromText.raw}.`, source: 'knowledge', service: fromText.service, price: fromText.price || '' };
@@ -357,6 +376,8 @@ module.exports = {
   parseKnowledge,
   cleanService,
   matchKnowledge,
+  literalFact,
+  literalKnowledge,
   normalizeArabic,
   tokens,
   buildPlan,

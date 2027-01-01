@@ -142,16 +142,16 @@ async function composeReply(config, message, context, groupName = '') {
   if (!savings.ruleIntent) plan.intent = 'smalltalk';
   await logEvent('prompt.built', { knowledgeChars: plan.knowledgeChars, factsRows: plan.factsRows, intent: plan.intent, group: groupName, savings });
   const used = { directFact: false, trivialSkip: false, cacheHit: false, ruleIntent: savings.ruleIntent, shortContext: savings.shortContext };
-  if (plan.fallback) {
-    await logEvent('llm.called', { called: false, reason: 'fallback', intent: plan.intent });
-    return { text: plan.fallback, intent: plan.intent, fallback: true };
-  }
+  // No literal fact matched, so the model answers with the knowledge in its
+  // prompt. The ready-made line stays only as the answer if the model fails.
+  const readyFallback = plan.fallback || '';
   const direct = savings.directFact ? instructionsLib.directAnswer(instructions, message, plan.intent, config.knowledge || '') : null;
   if (direct) {
     used.directFact = true;
     await logEvent('fact.match', { source: direct.source, service: direct.service, price: direct.price });
     await logEvent('savings', used);
     await logEvent('llm.called', { called: false, reason: 'fact-direct', intent: plan.intent });
+    await logEvent('reply.path', { path: direct.source === 'knowledge' ? 'knowledge-direct' : 'fact-direct', intent: plan.intent, service: direct.service });
     return { text: direct.text, intent: plan.intent, fallback: false, source: direct.source };
   }
   await logEvent('fact.match', { source: 'none' });
@@ -162,10 +162,21 @@ async function composeReply(config, message, context, groupName = '') {
     used.cacheHit = true;
     await logEvent('savings', used);
     await logEvent('llm.called', { called: false, reason: 'cache', intent: plan.intent });
+    await logEvent('reply.path', { path: 'cache', intent: plan.intent });
     return { text: cached.text, intent: plan.intent, fallback: false, source: 'cache' };
   }
   await logEvent('llm.called', { called: true, reason: 'model', intent: plan.intent });
-  const result = await generateReply(config, message, context, groupName);
+  await logEvent('reply.path', { path: 'model', intent: plan.intent, readyFallback: Boolean(readyFallback) });
+  let result;
+  try {
+    result = await generateReply(config, message, context, groupName);
+  } catch (error) {
+    if (readyFallback) {
+      await logEvent('reply.path', { path: 'fallback-after-model-error', intent: plan.intent, error: String(error?.message || error) });
+      return { text: readyFallback, intent: plan.intent, fallback: true };
+    }
+    throw error;
+  }
   if (ttl && savings.cacheHit) answerCache.set(key, { text: result.text, at: Date.now() });
   return { ...result, source: 'model' };
 }
@@ -620,6 +631,9 @@ async function recentContext(chat, limit = 4) {
 // from the current structure to the oldest one, and whatever matched is written
 // to the log so a future change is visible instead of silent.
 const COMPOSER_SELECTORS = [
+  '#main footer div[contenteditable="true"]',
+  'footer div[contenteditable="true"]',
+  '#main div[contenteditable="true"][data-tab]',
   'footer div[contenteditable="true"][data-lexical-editor="true"]',
   'footer div[role="textbox"][contenteditable="true"]',
   'footer div[contenteditable="true"][data-tab]',
@@ -699,49 +713,6 @@ async function learnLidPair(id) {
   } catch (error) { await logError('chat.lid', error); }
 }
 
-function chatOpenTimeoutMs() {
-  const override = Number(process.env.AI_REPLY_CHAT_POLL_MS || 0);
-  return override > 0 ? override : 5000;
-}
-
-// Where WhatsApp Web says which conversation is open: the URL hash first, then
-// the id on the conversation pane and its message rows.
-async function activeChatId(page) {
-  try {
-    return await page.evaluate(() => {
-      const pattern = /\d[\d-]*(?::\d+)?@(?:g\.us|c\.us|lid|s\.whatsapp\.net)/;
-      const pick = value => {
-        const match = String(value || '').match(pattern);
-        return match ? match[0] : '';
-      };
-      let hash = String(location.hash || '');
-      try { hash = decodeURIComponent(hash); } catch {}
-      const fromHash = pick(hash);
-      if (fromHash) return fromHash;
-      const nodes = [document.querySelector('#main'), ...document.querySelectorAll('#main [data-id]')].filter(Boolean).slice(0, 60);
-      for (const node of nodes) {
-        const found = node && node.getAttribute ? pick(node.getAttribute('data-id')) : '';
-        if (found) return found;
-      }
-      const header = document.querySelector('#main header');
-      return header ? pick(header.getAttribute('data-id')) : '';
-    });
-  } catch { return ''; }
-}
-
-// The conversation is opened and then polled until the page itself says the
-// right chat is active, instead of deciding from a single read.
-async function waitForActiveChat(page, chatId, timeoutMs = chatOpenTimeoutMs()) {
-  const deadline = Date.now() + timeoutMs;
-  let active = '';
-  for (;;) {
-    active = await activeChatId(page);
-    if (sameChatId(active, chatId)) return { ok: true, active };
-    if (Date.now() >= deadline) return { ok: false, active };
-    await wait(250);
-  }
-}
-
 async function messageVisible(page, messageId) {
   if (!messageId) return false;
   try { return await page.evaluate(id => Boolean(document.querySelector(`[data-id="${id}"]`)), String(messageId)); } catch { return false; }
@@ -762,11 +733,96 @@ async function scrollToMessage(page, messageId) {
   return messageVisible(page, messageId);
 }
 
-// The draft has to land in the conversation the message came from. The chat is
-// opened first and the active conversation is read back from the page; nothing
-// is typed until the two match.
-// Search the sidebar by the chat's own name. The id never appears in the UI,
-// so the name is what a person would use, and the search result count is logged.
+// Which conversation the page is really showing. This reads the DOM only: the
+// URL hash is a way to open a chat, never proof that it opened, because writing
+// the hash would otherwise make the check pass itself.
+async function chatInfo(page) {
+  try {
+    const info = await page.evaluate(() => {
+      /*chat-info*/
+      const pattern = /\d[\d-]*(?::\d+)?@(?:g\.us|c\.us|lid|s\.whatsapp\.net)/;
+      const pick = value => {
+        const match = String(value || '').match(pattern);
+        return match ? match[0] : '';
+      };
+      const main = document.querySelector('#main');
+      const header = document.querySelector('#main header');
+      const title = header ? String(header.innerText || '').trim().split('\n')[0].slice(0, 120) : '';
+      let id = '';
+      if (header) {
+        for (const node of [header, ...header.querySelectorAll('[data-id]')]) {
+          const found = node && node.getAttribute ? pick(node.getAttribute('data-id')) : '';
+          if (found) { id = found; break; }
+        }
+      }
+      if (!id) {
+        const nodes = [...document.querySelectorAll('#main [data-id]')].slice(0, 80);
+        for (const node of nodes) {
+          const found = node && node.getAttribute ? pick(node.getAttribute('data-id')) : '';
+          if (found) { id = found; break; }
+        }
+      }
+      const footer = document.querySelector('#main footer');
+      return {
+        id,
+        title,
+        hasMain: Boolean(main),
+        hasFooter: Boolean(footer),
+        composers: main ? main.querySelectorAll('[contenteditable="true"]').length : 0
+      };
+    });
+    if (!info || typeof info !== 'object') return { id: '', title: '', hasMain: false, hasFooter: false, composers: 0 };
+    return info;
+  } catch { return { id: '', title: '', hasMain: false, hasFooter: false, composers: 0 }; }
+}
+
+async function activeChatId(page) {
+  const info = await chatInfo(page);
+  return info.id || '';
+}
+
+function chatReadyTimeoutMs() {
+  const override = Number(process.env.AI_REPLY_CHAT_POLL_MS || 0);
+  return override > 0 ? override : 8000;
+}
+
+// A chat counts as open only when the conversation pane is there with a
+// composer in it, and the id (or, when the DOM carries no id, the header name)
+// is the chat we meant.
+async function waitForChatReady(page, chatId, name, timeoutMs = chatReadyTimeoutMs()) {
+  const deadline = Date.now() + timeoutMs;
+  let info = { id: '', title: '', hasMain: false, hasFooter: false, composers: 0 };
+  for (;;) {
+    info = await chatInfo(page);
+    const ready = info.hasFooter && info.composers > 0;
+    const idOk = sameChatId(info.id, chatId);
+    const nameOk = !info.id && Boolean(name) && String(info.title || '').includes(name);
+    if (ready && (idOk || nameOk)) return { ok: true, ...info };
+    if (Date.now() >= deadline) return { ok: false, ...info };
+    await wait(250);
+  }
+}
+
+// One diagnostic line per failed attempt: what the pane looks like, so the next
+// log answers the question instead of leaving it to guesswork.
+async function chatDiagnostics(page) {
+  try {
+    return await page.evaluate(() => {
+      /*chat-diag*/
+      const main = document.querySelector('#main');
+      return {
+        hasMain: Boolean(main),
+        hasFooter: Boolean(document.querySelector('#main footer')),
+        composersPage: document.querySelectorAll('[contenteditable="true"]').length,
+        composersMain: main ? main.querySelectorAll('[contenteditable="true"]').length : 0,
+        mainHtml: main ? String(main.outerHTML).slice(0, 400) : ''
+      };
+    }) || {};
+  } catch { return {}; }
+}
+
+// Search the sidebar by the chat's own name. The id never appears in the UI, so
+// the name is what a person would use, and the search result count is logged.
 async function searchAndOpenByName(page, name) {
   const selectors = [
     '#side div[contenteditable="true"][data-tab="3"]',
@@ -784,18 +840,21 @@ async function searchAndOpenByName(page, name) {
       await page.keyboard.type(name, { delay: 40 });
       await wait(900);
       const found = await page.evaluate(target => {
-        const rows = [...document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"], #pane-side li')];
+        const rows = [...document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"], #pane-side [role="row"], #pane-side li')];
         const matching = rows.filter(row => String(row.innerText || '').includes(target));
-        if (!matching.length) return { results: 0, clicked: false };
-        matching[0].click();
-        return { results: matching.length, clicked: true };
+        if (!matching.length) return { results: 0, clicked: false, html: '' };
+        const row = matching[0];
+        const inner = row.querySelector('[role="gridcell"]') || row.querySelector('[data-testid="cell-frame-container"]') || row;
+        inner.click();
+        row.click();
+        return { results: matching.length, clicked: true, html: String(row.outerHTML).slice(0, 400) };
       }, name);
       const results = Number(found && found.results) || 0;
       const clicked = Boolean(found && found.clicked);
-      return { ok: clicked, results, reason: clicked ? '' : 'no-result', selector };
+      return { ok: clicked, results, reason: clicked ? '' : 'no-result', selector, html: String((found && found.html) || '').slice(0, 400) };
     } catch (error) { await logError('chat.search', error); }
   }
-  return { ok: false, results: 0, reason: 'no-search-box' };
+  return { ok: false, results: 0, reason: 'no-search-box', selector: '', html: '' };
 }
 
 // The direct route: the page itself can be told which chat to show.
@@ -803,8 +862,9 @@ async function openByHash(page, chatId) {
   try {
     await page.evaluate(id => { location.hash = `#/chat/${id}`; return true; }, chatId);
   } catch (error) { await logError('chat.hash', error); return { ok: false, activeId: '' }; }
-  const landed = await waitForActiveChat(page, chatId);
-  return { ok: landed.ok, activeId: landed.active };
+  await wait(600);
+  const landed = await waitForChatReady(page, chatId, '');
+  return { ok: landed.ok, activeId: landed.id || '' };
 }
 
 // The draft has to land in the conversation the message came from, and the id
@@ -828,19 +888,19 @@ async function openChatFor(chat) {
     } catch (error) { await logError('chat.name', error); }
   }
   await learnLidPair(chatId);
-  const before = await activeChatId(page);
-  if (sameChatId(before, chatId)) {
-    await note('already-open', { activeId: before });
-    return { ok: true, already: true, targetId, activeId: before, name };
+  const before = await chatInfo(page);
+  if (sameChatId(before.id, chatId) && before.hasFooter && before.composers > 0) {
+    await note('already-open', { activeId: before.id, title: before.title });
+    return { ok: true, already: true, targetId, activeId: before.id, name };
   }
-  let active = before;
+  let active = before.id || '';
   try {
     if (typeof chat.open === 'function') {
       await chat.open();
-      const opened = await waitForActiveChat(page, chatId);
-      await note('library-open', { ok: opened.ok, activeId: opened.active });
-      if (opened.ok) return { ok: true, via: 'chat.open', targetId, activeId: opened.active, name };
-      active = opened.active || active;
+      const opened = await waitForChatReady(page, chatId, name);
+      await note('library-open', { ok: opened.ok, activeId: opened.id || '', title: opened.title || '', ready: opened.hasFooter === true });
+      if (opened.ok) return { ok: true, via: 'chat.open', targetId, activeId: opened.id || '', name };
+      active = opened.id || active;
     } else {
       await note('library-open', { ok: false, skipped: 'no-open-method' });
     }
@@ -850,11 +910,11 @@ async function openChatFor(chat) {
   }
   if (name) {
     const search = await searchAndOpenByName(page, name);
-    let landed = { ok: false, active: search.activeId || '' };
-    if (search.ok) landed = await waitForActiveChat(page, chatId);
-    await note('search', { ok: landed.ok, results: search.results, clicked: search.ok, reason: search.reason || '', activeId: landed.active || '', selector: search.selector || '' });
-    if (landed.ok) return { ok: true, via: 'search', targetId, activeId: landed.active, name };
-    active = landed.active || active;
+    let landed = { ok: false, id: '' };
+    if (search.ok) landed = await waitForChatReady(page, chatId, name);
+    await note('search', { ok: landed.ok, results: search.results, clicked: search.ok, reason: search.reason || '', activeId: landed.id || '', selector: search.selector || '', rowHtml: search.html || '' });
+    if (landed.ok) return { ok: true, via: 'search', targetId, activeId: landed.id || '', name };
+    active = landed.id || active;
   } else {
     await note('search', { ok: false, reason: 'no-name' });
   }
@@ -862,7 +922,8 @@ async function openChatFor(chat) {
   await note('hash', { ok: routed.ok, activeId: routed.activeId || '' });
   if (routed.ok) return { ok: true, via: 'hash', targetId, activeId: routed.activeId, name };
   active = routed.activeId || active;
-  await note('give-up', { activeId: active, name });
+  const diag = await chatDiagnostics(page);
+  await note('give-up', { activeId: active, name, targetId, ...diag });
   return { ok: false, reason: 'not-opened', targetId, activeId: active, name };
 }
 

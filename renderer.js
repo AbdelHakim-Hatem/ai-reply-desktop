@@ -303,6 +303,20 @@ $('autoSend').addEventListener('change', async () => {
   try { await persistConfig(); const message = $('autoSend').checked ? 'وضع الإرسال التلقائي شغال.' : 'وضع المسودة شغال.'; setStatus('monitorStatus', message); logActivity(message); }
   catch (error) { setStatus('monitorStatus', error.message); }
 });
+// The human-mode switches save themselves: toggling one and walking away must
+// not leave the old value in the file.
+['humanMode', 'visibleTyping'].forEach(id => {
+  $(id).addEventListener('change', async () => {
+    try { await persistConfig(); setStatus('saveStatus', 'اتحفظ.'); }
+    catch (error) { setStatus('saveStatus', `تعذر الحفظ: ${error.message}`); }
+  });
+});
+document.querySelectorAll('.field-grid input').forEach(input => {
+  input.addEventListener('change', async () => {
+    try { await persistConfig(); setStatus('saveStatus', 'اتحفظ.'); }
+    catch (error) { setStatus('saveStatus', `تعذر الحفظ: ${error.message}`); }
+  });
+});
 $('toggleMonitor').addEventListener('click', async () => {
   try {
     const result = await window.desktop.monitor(!monitorActive);
