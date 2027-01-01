@@ -350,6 +350,7 @@ async function startWhatsApp({ plan } = {}) {
   waClient.on('ready', async () => {
     waReady = true;
     const current = await readConfig().catch(() => ({}));
+    await resolveSelfIds().catch(error => logError('wa.identity', error));
     const ids = waInfo();
     await logEvent('wa.config', { monitor: monitorEnabled, groups: current.selectedGroups || [], autoSend: current.autoSend === true, phone: normalizeDigits(current.phone), selfName: current.selfName || '', provider: current.provider || '', wid: ids.wid, lid: ids.lid, pushname: ids.name });
     clearTimeout(qrWatchdog); qrWatchdog = null;
@@ -405,6 +406,38 @@ async function detectIdentity() {
 }
 
 function normalizeDigits(value) { return String(value || '').replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/\D/g, ''); }
+
+// Nothing about the account is hard coded: the wid comes from the library, and
+// the LID is read at connect time through every path the library offers, then
+// learned from the account's own messages as a safety net.
+async function resolveSelfIds() {
+  const info = waInfo();
+  const tried = [];
+  const add = value => { const id = String(value || ''); if (id.includes('@')) selfLids.add(id); };
+  add(info.lid);
+  const client = waClient;
+  if (!client) return tried;
+  const wid = info.wid;
+  if (!wid) return tried;
+  try {
+    if (typeof client.getContactLidAndPhone === 'function') {
+      const rows = await client.getContactLidAndPhone([wid]);
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      tried.push({ via: 'getContactLidAndPhone', lid: String(row?.lid || ''), pn: String(row?.pn || '') });
+      add(row?.lid);
+    } else {
+      tried.push({ via: 'getContactLidAndPhone', result: 'not available in this library version' });
+    }
+  } catch (error) { tried.push({ via: 'getContactLidAndPhone', error: String(error?.message || error) }); }
+  try {
+    const contact = await client.getContactById(wid);
+    const lid = contact?.lid?._serialized || contact?.lid || '';
+    tried.push({ via: 'getContactById', lid: String(lid), id: String(contact?.id?._serialized || '') });
+    add(lid);
+  } catch (error) { tried.push({ via: 'getContactById', error: String(error?.message || error) }); }
+  await logEvent('wa.identity', { wid: info.wid, lidFromInfo: info.lid, selfLids: [...selfLids], tried });
+  return tried;
+}
 
 async function mentionPhone(id) {
   const client = waClient;
@@ -611,7 +644,13 @@ ipcMain.handle('monitor:set', async (_event, enabled) => {
     if (!next.phone && !next.selfName) throw new Error('واتساب لسه مجابش هوية الحساب. استنى ثانية وجرب تاني.');
     await saveConfig(next);
   }
+  await resolveSelfIds().catch(error => logError('wa.identity', error));
+  const currentIdentity = waInfo();
+  if (currentIdentity.lid && config.selfLid !== currentIdentity.lid) {
+    await saveConfig({ selfLid: currentIdentity.lid }).catch(() => {});
+  }
   monitorEnabled = true;
+  if (!selfLids.size) emit('بدأ الرصد. معرّف LID لسه مش معروف وهيتعلم من أول رسالة تبعتها أو من أول منشن، واللوج بيسجل كل محاولة.');
   emit(`بدأ الرصد على ${config.selectedGroups.length} مجموعة.`);
   await logEvent('monitor.start', { groups: config.selectedGroups, groupIds: config.selectedGroupIds || [], provider: config.provider, model: config.model, autoSend: config.autoSend === true, wid: waInfo().wid, lid: waInfo().lid, selfLids: [...selfLids], phone: normalizeDigits(config.phone), selfName: config.selfName || '' });
   return { active: true };
