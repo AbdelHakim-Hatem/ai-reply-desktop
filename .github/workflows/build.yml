@@ -28,6 +28,8 @@ jobs:
         run: npm test
       - name: Build installer and portable app
         run: npx electron-builder --win --publish never
+      - name: Check the package carries every file main.cjs needs
+        run: node scripts/check-asar.cjs
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
