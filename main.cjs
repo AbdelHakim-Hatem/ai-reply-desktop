@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 
@@ -63,6 +63,30 @@ async function callProvider(provider, request, signal) {
   }
   if (!data) throw new Error(`${provider.name} رجّع ردًا غير صالح (${response.status}).`);
   return data;
+}
+
+function logDirPath() { return path.join(app.getPath('userData'), 'logs'); }
+function logFilePath() { return path.join(logDirPath(), 'app.log'); }
+const LOG_MAX_BYTES = 2 * 1024 * 1024;
+const LOG_KEEP = 4;
+async function rotateLogs(file) {
+  for (let index = LOG_KEEP; index >= 1; index -= 1) {
+    const from = index === 1 ? file : `${file}.${index - 1}`;
+    await fs.rename(from, `${file}.${index}`).catch(() => {});
+  }
+}
+async function logEvent(event, data = {}) {
+  const line = JSON.stringify({ ts: new Date().toISOString(), event, ...data });
+  try {
+    await fs.mkdir(logDirPath(), { recursive: true });
+    const file = logFilePath();
+    const stat = await fs.stat(file).catch(() => null);
+    if (stat && stat.size > LOG_MAX_BYTES) await rotateLogs(file);
+    await fs.appendFile(file, `${line}\n`, 'utf8');
+  } catch {}
+}
+function logError(event, error) {
+  return logEvent(event, { message: error?.message, stack: String(error?.stack || '').split('\n').slice(0, 6) });
 }
 
 function createWindow() {
@@ -184,29 +208,63 @@ function isOwnMention(item, config) {
     (ownName && item.mentions.some(m => m.text.replace(/^@/, '').trim().toLocaleLowerCase() === ownName)) ||
     (ownUsername && item.mentions.some(m => m.text.replace(/^@/, '').trim().toLocaleLowerCase() === ownUsername)));
 }
+async function waitForConversation(timeoutMs = 8000) {
+  const startedAt = Date.now();
+  let last = { inNodes: 0, rows: 0, paneFound: false };
+  while (Date.now() - startedAt < timeoutMs) {
+    last = await waJS(`(()=>{const panes=[...document.querySelectorAll('#main, [role="application"]')];const pane=panes.find(node=>node.querySelector('.message-in, [data-id]'))||null;return {inNodes:document.querySelectorAll('.message-in').length,rows:pane?pane.querySelectorAll('[data-id]').length:0,paneFound:!!pane,title:document.title};})()`);
+    if (last.inNodes > 0 || last.rows > 0) return { ...last, waitedMs: Date.now() - startedAt };
+    await wait(300);
+  }
+  return { ...last, waitedMs: Date.now() - startedAt, timedOut: true };
+}
+
 async function processMention(name, config) {
   emit(`إشارة منشن في ${name}؛ بفتح المجموعة للتحقق من المستهدف.`);
+  await logEvent('mention.start', { name });
   const safeName = JSON.stringify(name);
-  const opened = await waJS(`(()=>{const selectors=['div[data-testid="chat-list"] div[data-testid="cell-frame-container"]','[data-testid="chat-list"] [data-testid*="list-item"]','div[aria-label="Chat list"] [role="row"]','div[id="side"] [data-testid*="list-item"]','[data-testid="cell-frame-container"]','[data-testid*="list-item"]','[role="listitem"]','[role="row"]'];const rows=[...new Set(selectors.flatMap(s=>[...document.querySelectorAll(s)]))];const row=rows.find(r=>{const t=r.querySelector('span[title],[title]');const label=(t?.getAttribute('title')||r.getAttribute('aria-label')||r.querySelector('[dir="auto"]')?.textContent||'').split(',')[0].trim();return label===${safeName};});if(row)row.click();return !!row;})()`);
-  if (!opened) { emit(`لم أجد صف المجموعة ${name} في القائمة وقت محاولة فتحها.`); return false; }
-  await wait(850);
-  const item = await waJS(`(()=>{const all=[...document.querySelectorAll('.message-in')];const node=all.at(-1);if(!node)return null;const text=node.querySelector('.selectable-text')?.innerText?.trim()||node.innerText?.trim()||'';const raw=node.getAttribute('data-pre-plain-text')||node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text')||'';const sender=raw.match(/\\]\\s*([^:]+):/)?.[1]?.trim()||'';const els=[...node.querySelectorAll('[data-mention-id],[data-testid*="mention" i],[aria-label*="mention" i],a[href*="@s.whatsapp.net"],span[title],button,[role="button"]')];const mentions=els.map(el=>{const attrs=[...el.attributes];const values=attrs.map(a=>a.value).join(' ');const label=(el.innerText||el.textContent||el.getAttribute('title')||'').trim();const marked=el.hasAttribute('data-mention-id')||attrs.some(a=>/mention|jid/i.test(a.name))||/\\d{8,16}@s\\.whatsapp\\.net/i.test(values)||label.startsWith('@');return {text:label,raw:values,marked};}).filter(m=>m.marked);const inline=[...text.matchAll(/@([+\\d][\\d\\s().-]{7,20})/g)].map(m=>({text:'@'+m[1].trim(),raw:m[1],marked:true}));const context=[...document.querySelectorAll('.message-in,.message-out')].slice(-8).map(n=>(n.classList.contains('message-out')?'أنا':'عضو')+': '+(n.querySelector('.selectable-text')?.innerText?.trim()||n.innerText?.trim()||'')).join('\\n');return {text,sender,context,mentions:[...mentions,...inline]};})()`);
+  const openResult = await waJS(`(()=>{const selectors=['div[data-testid="chat-list"] div[data-testid="cell-frame-container"]','[data-testid="chat-list"] [data-testid*="list-item"]','div[aria-label="Chat list"] [role="row"]','div[id="side"] [data-testid*="list-item"]','[data-testid="cell-frame-container"]','[data-testid*="list-item"]','[role="listitem"]','[role="row"]'];const rows=[...new Set(selectors.flatMap(s=>[...document.querySelectorAll(s)]))];const labelOf=row=>{const t=row.querySelector('span[title],[title]');return (t?.getAttribute('title')||row.getAttribute('aria-label')||row.querySelector('[dir="auto"]')?.textContent||'').split(',')[0].trim();};const row=rows.find(r=>labelOf(r)===${safeName});if(!row)return {found:false,rows:rows.length,labels:rows.slice(0,12).map(labelOf).filter(Boolean)};const target=row.querySelector('[role="button"],[tabindex="0"],div[title]')||row;const rect=row.getBoundingClientRect();const init={bubbles:true,cancelable:true,view:window,clientX:Math.round(rect.x+rect.width/2),clientY:Math.round(rect.y+rect.height/2)};for(const type of ['pointerdown','mousedown','pointerup','mouseup','click']){try{target.dispatchEvent(new MouseEvent(type,init));}catch{}}return {found:true,rows:rows.length,target:target.tagName+'.'+String(target.className||'').slice(0,48),rect:{x:Math.round(rect.x),y:Math.round(rect.y),w:Math.round(rect.width),h:Math.round(rect.height)},visible:rect.width>0&&rect.height>0};})()`);
+  await logEvent('mention.open', { name, ...openResult });
+  if (!openResult.found) {
+    emit(`لم أجد صف المجموعة ${name} في القائمة وقت محاولة فتحها.`);
+    return false;
+  }
+  const conversation = await waitForConversation();
+  await logEvent('mention.conversation', { name, ...conversation });
+  const read = await waJS(`(()=>{try{const diag={title:document.title,href:location.href,inNodes:document.querySelectorAll('.message-in').length,outNodes:document.querySelectorAll('.message-out').length};const panes=[...document.querySelectorAll('#main, [role="application"]')];const pane=panes.find(node=>node.querySelector('.message-in, [data-id]'))||panes[0]||document.body;diag.paneId=pane.id||pane.getAttribute('data-testid')||pane.tagName;diag.paneRows=pane.querySelectorAll('[data-id]').length;const all=[...document.querySelectorAll('.message-in')];let node=all.at(-1)||null;diag.usedFallback=false;if(!node){const rows=[...pane.querySelectorAll('[data-id]')].filter(n=>n.querySelector('.selectable-text'));node=rows.at(-1)||null;diag.usedFallback=!!node;}if(!node){diag.paneText=(pane.innerText||'').slice(0,180);diag.paneHtml=(pane.outerHTML||'').slice(0,900);return {diag};}const text=node.querySelector('.selectable-text')?.innerText?.trim()||node.innerText?.trim()||'';const raw=node.getAttribute('data-pre-plain-text')||node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text')||'';const sender=raw.match(/\\]\\s*([^:]+):/)?.[1]?.trim()||'';const els=[...node.querySelectorAll('[data-mention-id],[data-testid*="mention" i],[aria-label*="mention" i],a[href*="@s.whatsapp.net"],span[title],button,[role="button"]')];const mentions=els.map(el=>{const attrs=[...el.attributes];const values=attrs.map(a=>a.value).join(' ');const label=(el.innerText||el.textContent||el.getAttribute('title')||'').trim();const marked=el.hasAttribute('data-mention-id')||attrs.some(a=>/mention|jid/i.test(a.name))||/\\d{8,16}@s\\.whatsapp\\.net/i.test(values)||label.startsWith('@');return {text:label,raw:values,marked};}).filter(m=>m.marked);const inline=[...text.matchAll(/@([+\\d][\\d\\s().-]{7,20})/g)].map(m=>({text:'@'+m[1].trim(),raw:m[1],marked:true}));const context=[...document.querySelectorAll('.message-in,.message-out')].slice(-8).map(n=>(n.classList.contains('message-out')?'أنا':'عضو')+': '+(n.querySelector('.selectable-text')?.innerText?.trim()||n.innerText?.trim()||'')).join('\\n');return {diag,item:{text,sender,context,mentions:[...mentions,...inline]}};}catch(error){return {error:String((error&&error.stack)||error)};}})()`);
+  await logEvent('mention.read', { name, diag: read.diag, hasItem: !!read.item, textLength: read.item?.text?.length || 0 });
+  const item = read.item;
   if (!item) { emit(`المجموعة ${name} اتفتحت لكن تعذر قراءة الرسالة الواردة الأخيرة.`); return false; }
   if (!isOwnMention(item, config)) {
     const identityKinds = [normalizeDigits(config.phone) && 'رقم', config.selfName && 'اسم', config.selfUsername && 'username', config.selfWid && 'معرّف'].filter(Boolean).join('، ') || 'غير مضبوطة';
     emit(`اتخطت رسالة في ${name}: الهدف لم يطابق هويتك المحفوظة (${identityKinds}). راجع الاسم/الرقم في الإعدادات.`);
+    await logEvent('mention.skip', { name, reason: 'identity', identityKinds, mentions: item.mentions.map(m => m.text).slice(0, 6) });
     return false;
   }
   const blocked = String(config.blocked || '').split(/\r?\n/).map(v => v.trim()).filter(Boolean);
-  if (blocked.some(v => normalizeDigits(v) ? normalizeDigits(item.sender).includes(normalizeDigits(v)) : item.sender.toLowerCase().includes(v.toLowerCase())) || (blocked.length && !item.sender)) { emit(`تخطيت رسالة في ${name} حسب قائمة المنع.`); return false; }
+  if (blocked.some(v => normalizeDigits(v) ? normalizeDigits(item.sender).includes(normalizeDigits(v)) : item.sender.toLowerCase().includes(v.toLowerCase())) || (blocked.length && !item.sender)) {
+    emit(`تخطيت رسالة في ${name} حسب قائمة المنع.`);
+    await logEvent('mention.skip', { name, reason: 'blocked', sender: item.sender });
+    return false;
+  }
   emit(`وصل منشن في ${name}؛ بجهّز الرد…`);
   emit(`مطابقة الهوية نجحت في ${name}؛ جارٍ طلب صياغة الرد من ${config.provider || 'المزود المحدد'}.`);
-  const reply = await generateReply(config, item.text, item.context, name);
+  await logEvent('reply.request', { name, provider: config.provider, model: config.model, messageLength: item.text.length });
+  let reply;
+  try {
+    reply = await generateReply(config, item.text, item.context, name);
+  } catch (error) {
+    await logError('reply.failed', error);
+    throw error;
+  }
+  await logEvent('reply.received', { name, length: reply.length });
   const result = await typeReply(reply, config.autoSend === true);
+  await logEvent('reply.typed', { name, ...result });
   if (!result.ok) { emit(`تعذرت كتابة الرد في ${name}: ${result.error || 'سبب غير معروف'}`); return true; }
   emit(result.sent ? `اترسل الرد في ${name}.` : `اتكتب رد كمسودة في ${name}.`);
   return true;
 }
+
 async function monitorTick() {
   if (monitorBusy) return;
   monitorBusy = true;
@@ -232,7 +290,7 @@ async function monitorTick() {
       catch (error) { mentionRetries.set(chat.name, Date.now() + 60000); throw error; }
       if (handled) break;
     }
-  } catch (error) { emit(`تعذر الرصد: ${error.message}`); }
+  } catch (error) { emit(`تعذر الرصد: ${error.message}`); await logError('monitor.tick', error); }
   finally { monitorBusy = false; }
 }
 
@@ -249,6 +307,8 @@ ipcMain.handle('whatsapp:scan', async () => scanGroups());
 ipcMain.handle('whatsapp:identity', () => detectIdentity());
 ipcMain.handle('ai:test', (_event, config) => testApi(config));
 ipcMain.handle('monitor:status', () => ({ active: !!monitorTimer }));
+ipcMain.handle('logs:path', () => ({ dir: logDirPath(), file: logFilePath() }));
+ipcMain.handle('logs:open', async () => { await fs.mkdir(logDirPath(), { recursive: true }); const error = await shell.openPath(logDirPath()); return { ok: !error, error }; });
 ipcMain.handle('monitor:set', async (_event, enabled) => {
   if (!enabled) { if (monitorTimer) clearInterval(monitorTimer); monitorTimer = null; return { active: false }; }
   let config = await readConfig();
@@ -266,9 +326,13 @@ ipcMain.handle('monitor:set', async (_event, enabled) => {
   monitorTimer = setInterval(() => { void monitorTick(); }, 1800);
   lastScanLogAt = 0;
   emit(`بدأ الرصد على ${config.selectedGroups.length} مجموعة. هيتحقق من هوية كل منشن قبل الرد.`);
+  await logEvent('monitor.start', { groups: config.selectedGroups, provider: config.provider, model: config.model, autoSend: config.autoSend === true, phone: normalizeDigits(config.phone) ? 'set' : 'empty' });
   void monitorTick();
   return { active: true };
 });
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  void logEvent('app.start', { version: app.getVersion(), userData: app.getPath('userData'), logs: logDirPath(), chrome: process.versions.chrome });
+  createWindow();
+});
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

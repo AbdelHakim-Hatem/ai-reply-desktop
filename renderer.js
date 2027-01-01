@@ -99,6 +99,7 @@ async function load() {
   for (const [id, provider] of Object.entries(config.providers)) { const option = document.createElement('option'); option.value = id; option.textContent = provider.name; $('provider').append(option); }
   $('provider').value = config.provider || 'groq'; renderModels($('provider').value, config.model);
   knownChats = (config.selectedGroups || []).map(name => ({ name, groupHint: true })); renderGroups();
+  try { const paths = await window.desktop.logPath(); $('logPath').textContent = paths.file; $('logPath').title = paths.dir; } catch {}
   monitorActive = (await window.desktop.monitorStatus()).active;
   $('toggleMonitor').textContent = monitorActive ? 'إيقاف الرصد' : 'ابدأ الرصد';
   setStatus('monitorStatus', monitorActive ? 'الرصد شغال على واتساب.' : 'الرصد متوقف.');
@@ -180,6 +181,11 @@ $('toggleMonitor').addEventListener('click', async () => {
     setState(monitorActive ? 'live' : 'idle', monitorActive ? 'بيتحقق من هوية كل منشن قبل الرد' : 'الرصد متوقف');
   } catch (error) { setStatus('monitorStatus', error.message); logActivity(`تعذر بدء الرصد: ${error.message}`); }
 });
+$('openLogs').addEventListener('click', async () => {
+  try { const result = await window.desktop.openLogs(); if (!result.ok) setStatus('monitorStatus', `تعذر فتح مجلد اللوج: ${result.error || 'سبب غير معروف'}`); }
+  catch (error) { setStatus('monitorStatus', error.message); }
+});
+
 window.desktop.onMonitor(message => {
   setStatus('monitorStatus', message);
   if (/منشن/.test(message)) $('lastMention').textContent = message;

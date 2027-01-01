@@ -10,5 +10,7 @@ contextBridge.exposeInMainWorld('desktop', {
   testApi: config => ipcRenderer.invoke('ai:test', config),
   monitor: enabled => ipcRenderer.invoke('monitor:set', enabled),
   monitorStatus: () => ipcRenderer.invoke('monitor:status'),
-  onMonitor: callback => ipcRenderer.on('monitor:status', (_event, message) => callback(message))
+  onMonitor: callback => ipcRenderer.on('monitor:status', (_event, message) => callback(message)),
+  logPath: () => ipcRenderer.invoke('logs:path'),
+  openLogs: () => ipcRenderer.invoke('logs:open')
 });
