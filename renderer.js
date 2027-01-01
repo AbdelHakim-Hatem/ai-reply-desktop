@@ -6,6 +6,12 @@ const activityKey = 'activityLog';
 let activityEntries = [];
 
 function setStatus(id, text) { $(id).textContent = text || ''; }
+function setState(mode, hint) {
+  const pill = $('statePill');
+  pill.textContent = mode === 'live' ? 'الرصد شغال' : mode === 'warn' ? 'محتاج ضبط' : 'الرصد متوقف';
+  pill.className = `pill pill-${mode === 'live' ? 'live' : mode === 'warn' ? 'warn' : 'idle'}`;
+  if (hint) $('stateHint').textContent = hint;
+}
 function renderActivity() {
   const list = $('activityLog');
   list.replaceChildren();
@@ -13,7 +19,10 @@ function renderActivity() {
   for (const entry of activityEntries.slice(-300).reverse()) {
     const item = document.createElement('li');
     const time = document.createElement('time');
-    time.textContent = new Date(entry.at).toLocaleString('ar-EG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const at = new Date(entry.at);
+    const pad = value => String(value).padStart(2, '0');
+    time.textContent = `${pad(at.getDate())}/${pad(at.getMonth() + 1)} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    time.dateTime = at.toISOString();
     const text = document.createElement('span'); text.textContent = entry.message;
     item.append(time, text); list.append(item);
   }
@@ -93,6 +102,8 @@ async function load() {
   monitorActive = (await window.desktop.monitorStatus()).active;
   $('toggleMonitor').textContent = monitorActive ? 'إيقاف الرصد' : 'ابدأ الرصد';
   setStatus('monitorStatus', monitorActive ? 'الرصد شغال على واتساب.' : 'الرصد متوقف.');
+  const groups = (config.selectedGroups || []).length;
+  setState(monitorActive ? 'live' : groups ? 'idle' : 'warn', monitorActive ? `يتابع ${groups} مجموعة` : groups ? `جاهز على ${groups} مجموعة` : 'اختار مجموعة الأول');
 }
 
 $('provider').addEventListener('change', () => renderModels($('provider').value, config.providers[$('provider').value].defaultModel));
@@ -166,7 +177,12 @@ $('toggleMonitor').addEventListener('click', async () => {
     $('toggleMonitor').textContent = monitorActive ? 'إيقاف الرصد' : 'ابدأ الرصد';
     const message = monitorActive ? 'بدأ الرصد. واتساب والمجموعات المختارة تحت المتابعة.' : 'تم إيقاف الرصد.';
     setStatus('monitorStatus', message); logActivity(message);
+    setState(monitorActive ? 'live' : 'idle', monitorActive ? 'بيتحقق من هوية كل منشن قبل الرد' : 'الرصد متوقف');
   } catch (error) { setStatus('monitorStatus', error.message); logActivity(`تعذر بدء الرصد: ${error.message}`); }
 });
-window.desktop.onMonitor(message => { setStatus('monitorStatus', message); logActivity(message); });
+window.desktop.onMonitor(message => {
+  setStatus('monitorStatus', message);
+  if (/منشن/.test(message)) $('lastMention').textContent = message;
+  logActivity(message);
+});
 load().catch(error => setStatus('saveStatus', `تعذر تحميل الإعدادات: ${error.message}`));

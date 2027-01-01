@@ -67,7 +67,7 @@ async function callProvider(provider, request, signal) {
 
 function createWindow() {
   mainWindow = new BrowserWindow({ width: 1120, height: 850, minWidth: 900, minHeight: 680, title: 'AI Reply Desktop', backgroundColor: '#f3f7f4', webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
-  mainWindow.loadFile('index.html');
+  mainWindow.loadFile(path.join(__dirname, 'index.html'));
 }
 function ensureWhatsApp() {
   if (whatsappWindow && !whatsappWindow.isDestroyed()) { whatsappWindow.show(); whatsappWindow.focus(); return whatsappWindow; }
@@ -86,7 +86,7 @@ function ensureWhatsApp() {
     }
   });
   whatsappWindow.webContents.on('render-process-gone', (_event, details) => emit(`عملية عرض واتساب توقفت: ${details.reason} (${details.exitCode}).`));
-  whatsappWindow.loadURL('https://web.whatsapp.com/');
+  whatsappWindow.loadURL(process.env.AI_REPLY_WA_URL || 'https://web.whatsapp.com/');
   whatsappWindow.on('closed', () => { whatsappWindow = null; if (monitorTimer) { clearInterval(monitorTimer); monitorTimer = null; emit('اتقفل واتساب؛ الرصد متوقف.'); } });
   return whatsappWindow;
 }
@@ -188,23 +188,24 @@ async function processMention(name, config) {
   emit(`إشارة منشن في ${name}؛ بفتح المجموعة للتحقق من المستهدف.`);
   const safeName = JSON.stringify(name);
   const opened = await waJS(`(()=>{const selectors=['div[data-testid="chat-list"] div[data-testid="cell-frame-container"]','[data-testid="chat-list"] [data-testid*="list-item"]','div[aria-label="Chat list"] [role="row"]','div[id="side"] [data-testid*="list-item"]','[data-testid="cell-frame-container"]','[data-testid*="list-item"]','[role="listitem"]','[role="row"]'];const rows=[...new Set(selectors.flatMap(s=>[...document.querySelectorAll(s)]))];const row=rows.find(r=>{const t=r.querySelector('span[title],[title]');const label=(t?.getAttribute('title')||r.getAttribute('aria-label')||r.querySelector('[dir="auto"]')?.textContent||'').split(',')[0].trim();return label===${safeName};});if(row)row.click();return !!row;})()`);
-  if (!opened) { emit(`لم أجد صف المجموعة ${name} في القائمة وقت محاولة فتحها.`); return; }
+  if (!opened) { emit(`لم أجد صف المجموعة ${name} في القائمة وقت محاولة فتحها.`); return false; }
   await wait(850);
   const item = await waJS(`(()=>{const all=[...document.querySelectorAll('.message-in')];const node=all.at(-1);if(!node)return null;const text=node.querySelector('.selectable-text')?.innerText?.trim()||node.innerText?.trim()||'';const raw=node.getAttribute('data-pre-plain-text')||node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text')||'';const sender=raw.match(/\\]\\s*([^:]+):/)?.[1]?.trim()||'';const els=[...node.querySelectorAll('[data-mention-id],[data-testid*="mention" i],[aria-label*="mention" i],a[href*="@s.whatsapp.net"],span[title],button,[role="button"]')];const mentions=els.map(el=>{const attrs=[...el.attributes];const values=attrs.map(a=>a.value).join(' ');const label=(el.innerText||el.textContent||el.getAttribute('title')||'').trim();const marked=el.hasAttribute('data-mention-id')||attrs.some(a=>/mention|jid/i.test(a.name))||/\\d{8,16}@s\\.whatsapp\\.net/i.test(values)||label.startsWith('@');return {text:label,raw:values,marked};}).filter(m=>m.marked);const inline=[...text.matchAll(/@([+\\d][\\d\\s().-]{7,20})/g)].map(m=>({text:'@'+m[1].trim(),raw:m[1],marked:true}));const context=[...document.querySelectorAll('.message-in,.message-out')].slice(-8).map(n=>(n.classList.contains('message-out')?'أنا':'عضو')+': '+(n.querySelector('.selectable-text')?.innerText?.trim()||n.innerText?.trim()||'')).join('\\n');return {text,sender,context,mentions:[...mentions,...inline]};})()`);
-  if (!item) { emit(`المجموعة ${name} اتفتحت لكن تعذر قراءة الرسالة الواردة الأخيرة.`); return; }
+  if (!item) { emit(`المجموعة ${name} اتفتحت لكن تعذر قراءة الرسالة الواردة الأخيرة.`); return false; }
   if (!isOwnMention(item, config)) {
     const identityKinds = [normalizeDigits(config.phone) && 'رقم', config.selfName && 'اسم', config.selfUsername && 'username', config.selfWid && 'معرّف'].filter(Boolean).join('، ') || 'غير مضبوطة';
     emit(`اتخطت رسالة في ${name}: الهدف لم يطابق هويتك المحفوظة (${identityKinds}). راجع الاسم/الرقم في الإعدادات.`);
-    return;
+    return false;
   }
   const blocked = String(config.blocked || '').split(/\r?\n/).map(v => v.trim()).filter(Boolean);
-  if (blocked.some(v => normalizeDigits(v) ? normalizeDigits(item.sender).includes(normalizeDigits(v)) : item.sender.toLowerCase().includes(v.toLowerCase())) || (blocked.length && !item.sender)) { emit(`تخطيت رسالة في ${name} حسب قائمة المنع.`); return; }
+  if (blocked.some(v => normalizeDigits(v) ? normalizeDigits(item.sender).includes(normalizeDigits(v)) : item.sender.toLowerCase().includes(v.toLowerCase())) || (blocked.length && !item.sender)) { emit(`تخطيت رسالة في ${name} حسب قائمة المنع.`); return false; }
   emit(`وصل منشن في ${name}؛ بجهّز الرد…`);
   emit(`مطابقة الهوية نجحت في ${name}؛ جارٍ طلب صياغة الرد من ${config.provider || 'المزود المحدد'}.`);
   const reply = await generateReply(config, item.text, item.context, name);
   const result = await typeReply(reply, config.autoSend === true);
-  if (!result.ok) { emit(`تعذرت كتابة الرد في ${name}: ${result.error || 'سبب غير معروف'}`); return; }
+  if (!result.ok) { emit(`تعذرت كتابة الرد في ${name}: ${result.error || 'سبب غير معروف'}`); return true; }
   emit(result.sent ? `اترسل الرد في ${name}.` : `اتكتب رد كمسودة في ${name}.`);
+  return true;
 }
 async function monitorTick() {
   if (monitorBusy) return;
@@ -226,9 +227,10 @@ async function monitorTick() {
     });
     for (const chat of selectedVisible) lastPreviews.set(chat.name, chat.preview);
     for (const chat of due) {
-      try { await processMention(chat.name, config); mentionRetries.delete(chat.name); }
+      let handled = false;
+      try { handled = await processMention(chat.name, config); mentionRetries.delete(chat.name); }
       catch (error) { mentionRetries.set(chat.name, Date.now() + 60000); throw error; }
-      break;
+      if (handled) break;
     }
   } catch (error) { emit(`تعذر الرصد: ${error.message}`); }
   finally { monitorBusy = false; }

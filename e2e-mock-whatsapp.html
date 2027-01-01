@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ar" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <title>WhatsApp Web (mock)</title>
+  <style>
+    body { margin: 0; display: flex; height: 100vh; font: 14px system-ui, sans-serif; }
+    #side { width: 320px; border-right: 1px solid #ddd; overflow: auto; }
+    .cell { padding: 10px; border-bottom: 1px solid #eee; cursor: pointer; }
+    .cell .title { font-weight: 600; display: block; }
+    .cell .preview { color: #667; font-size: 12px; display: block; }
+    #main { flex: 1; display: flex; flex-direction: column; }
+    #messages { flex: 1; overflow: auto; padding: 12px; }
+    .bubble { margin: 6px 0; padding: 8px 10px; border-radius: 8px; max-width: 70%; }
+    .message-in { background: #f1f1f1; }
+    .message-out { background: #d9fdd3; margin-left: auto; }
+    footer { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #ddd; }
+    #composer { flex: 1; min-height: 36px; border: 1px solid #ccc; border-radius: 6px; padding: 6px; }
+    #send { width: 44px; }
+  </style>
+</head>
+<body>
+  <div id="side"><div data-testid="chat-list" id="chat-list"></div></div>
+  <div id="main">
+    <div id="messages"></div>
+    <footer>
+      <div id="composer" contenteditable="true" role="textbox"></div>
+      <button id="send" aria-label="Send"><span data-icon="send"></span></button>
+    </footer>
+  </div>
+  <script>
+    // A stand-in for the parts of WhatsApp Web's DOM that the app reads:
+    // the chat list, the open conversation, mentions and the composer.
+    window.__state = { openedChat: null, openedChats: [], sent: [] };
+    window.__chats = [];
+    window.Store = { Me: { pushname: 'AbdelHakim', id: { _serialized: '201014888600@s.whatsapp.net' } } };
+
+    window.readComposer = () => document.getElementById('composer').innerText.trim();
+
+    window.__reset = function () {
+      window.__state = { openedChat: null, openedChats: [], sent: [] };
+      window.__chats = [];
+      document.getElementById('chat-list').replaceChildren();
+      document.getElementById('messages').replaceChildren();
+      document.getElementById('composer').textContent = '';
+    };
+
+    window.hideSendButton = function () {
+      const button = document.getElementById('send');
+      if (button) button.remove();
+    };
+
+    window.renderChats = function (chats) {
+      window.__chats = chats;
+      const list = document.getElementById('chat-list');
+      list.replaceChildren();
+      for (const chat of chats) {
+        const row = document.createElement('div');
+        row.className = 'cell';
+        row.setAttribute('data-testid', 'cell-frame-container');
+        const title = document.createElement('span');
+        title.className = 'title';
+        title.setAttribute('title', chat.name);
+        title.textContent = chat.name;
+        const preview = document.createElement('span');
+        preview.className = 'preview';
+        preview.setAttribute('dir', 'auto');
+        preview.textContent = chat.preview;
+        row.append(title, preview);
+        row.addEventListener('click', () => window.openChat(chat.name));
+        list.append(row);
+      }
+    };
+
+    window.openChat = function (name) {
+      const chat = window.__chats.find(item => item.name === name);
+      if (!chat) return;
+      window.__state.openedChat = name;
+      window.__state.openedChats.push(name);
+      const box = document.getElementById('messages');
+      box.replaceChildren();
+      for (const message of chat.messages) {
+        const bubble = document.createElement('div');
+        bubble.className = message.dir === 'out' ? 'message-out' : 'message-in';
+        bubble.setAttribute('data-pre-plain-text', '[10:00, 1/1/2027] ' + (message.sender || 'أنا') + ': ');
+        const text = document.createElement('div');
+        text.className = 'selectable-text';
+        if (message.mentionId) {
+          const parts = message.text.split(message.mentionLabel);
+          text.append(document.createTextNode(parts[0] || ''));
+          const mention = document.createElement('span');
+          mention.setAttribute('data-mention-id', message.mentionId);
+          mention.textContent = message.mentionLabel;
+          text.append(mention, document.createTextNode(parts[1] || ''));
+        } else {
+          text.textContent = message.text;
+        }
+        bubble.append(text);
+        box.append(bubble);
+      }
+    };
+
+    document.getElementById('send').addEventListener('click', () => {
+      const composer = document.getElementById('composer');
+      window.__state.sent.push({ chat: window.__state.openedChat, text: composer.innerText.trim() });
+      composer.textContent = '';
+    });
+  </script>
+</body>
+</html>
