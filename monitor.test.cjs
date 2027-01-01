@@ -24,10 +24,10 @@ class FakeClient extends EventEmitter {
       page: {
         evaluate: async (fn, arg) => {
           const src = String(fn);
-          if (src.includes('location.hash')) return '120363000000000000@g.us';
+          if (src.includes('location.hash')) return global.__activeChatId || '120363000000000000@g.us';
           if (src.includes('data-id')) return true;
           if (src.includes('header')) return 'فريق الدعم';
-          if (src.includes('innerText')) return global.__composerSent ? '' : 'draft typed';
+          if (src.includes('innerText')) return global.__composerSent ? 0 : 7;
           if (src.includes('scrollTop')) return true;
           return { ok: true, sent: false };
         },
@@ -577,4 +577,96 @@ test('a price that lives only in the knowledge box answers without a model call'
   assert.match(line, /خدمة المطبخ/);
   const drafts = fs.readFileSync(path.join(userData, 'drafts.jsonl'), 'utf8');
   assert.match(drafts, /خدمة المطبخ بـ 500 ج/);
+});
+
+test('the chat guard logs both ids and keeps the message when the wrong chat is open', async () => {
+  await waitForQueueIdle();
+  fs.writeFileSync(path.join(userData, 'logs', 'app.log'), '');
+  const chat = makeChat('فريق الدعم', '120363000000000000@g.us');
+  fakeChats = [chat];
+  process.env.AI_REPLY_CHAT_POLL_MS = '300';
+  global.__activeChatId = '120363000000000099@g.us';
+  global.__composerSent = false;
+  await call('config:save', { ...baseConfig, autoSend: true, cacheMinutes: 0, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  sentMessages.length = 0;
+  const original = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'الاوردر في الطريق' } }] }), { status: 200 });
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await waitForLog(/"event":"draft\.abort"/, 12000);
+  await waitForQueueIdle();
+  global.fetch = original;
+  await call('monitor:set', false);
+  delete global.__activeChatId;
+  delete process.env.AI_REPLY_CHAT_POLL_MS;
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  const line = text.split('\n').filter(row => row.includes('"event":"draft.abort"')).pop() || '{}';
+  const row = JSON.parse(line);
+  assert.equal(row.reason, 'wrong-chat');
+  assert.equal(row['chat.targetId'], '120363000000000000@g.us');
+  assert.equal(row['chat.activeId'], '120363000000000099@g.us');
+  assert.equal(row.targetDigits, '120363000000000000');
+  assert.equal(row.activeDigits, '120363000000000099');
+  assert.equal(sentMessages.length, 0, 'nothing is typed or sent in the wrong chat');
+  const attention = fs.readFileSync(path.join(userData, 'attention.jsonl'), 'utf8');
+  assert.match(attention, /"reason":"wrong-chat"/);
+});
+
+test('a chat addressed by LID matches the phone number the page reports', () => {
+  const mainLib = require('./main.cjs');
+  mainLib.rememberLidPair('123456789012345@lid', '201014888600@c.us');
+  assert.equal(mainLib.sameChatId('201014888600@c.us', '123456789012345@lid'), true, 'phone form matches the LID form');
+  assert.equal(mainLib.sameChatId('201014888600@s.whatsapp.net', '123456789012345@lid'), true, 'the same number on another suffix still matches');
+  assert.equal(mainLib.sameChatId('120363000000000000@g.us', '120363000000000099@g.us'), false, 'two different groups never match');
+  assert.equal(mainLib.sameChatId('', '120363000000000000@g.us'), false, 'an unreadable id never matches');
+  assert.equal(mainLib.chatIdParts('false_120363000000000000@g.us_ABCD').id, '120363000000000000@g.us', 'the chat id is read out of a message row id');
+  assert.equal(mainLib.chatIdParts('123456789012345:12@lid').digits, '123456789012345', 'a device suffix is dropped');
+});
+
+test('with visible typing off the reply takes the fast route and says so in the log', async () => {
+  await waitForQueueIdle();
+  fs.writeFileSync(path.join(userData, 'logs', 'app.log'), '');
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  await call('config:save', { ...baseConfig, autoSend: true, visibleTyping: false, cacheMinutes: 0, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  sentMessages.length = 0;
+  const original = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'الاوردر في الطريق' } }] }), { status: 200 });
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await waitForLog(/"event":"send\.via"/, 12000);
+  await waitForQueueIdle();
+  global.fetch = original;
+  await call('monitor:set', false);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  const line = text.split('\n').filter(row => row.includes('"event":"send.via"')).pop() || '{}';
+  const row = JSON.parse(line);
+  assert.equal(row.via, 'fast');
+  assert.equal(row.ok, true);
+  assert.doesNotMatch(text, /"event":"chat\.opened"/, 'the window is never opened on the fast route');
+  assert.doesNotMatch(text, /"event":"wa\.composer"/, 'nothing is typed into the composer');
+  assert.ok(sentMessages.length >= 1, 'the reply still goes out');
+});
+
+test('with visible typing on the reply opens the chat and types before sending', async () => {
+  await waitForQueueIdle();
+  fs.writeFileSync(path.join(userData, 'logs', 'app.log'), '');
+  const chat = makeChat('فريق الدعم');
+  fakeChats = [chat];
+  global.__composerSent = false;
+  await call('config:save', { ...baseConfig, autoSend: true, visibleTyping: true, cacheMinutes: 0, behavior: { replyDelayMinMs: 0, replyDelayMaxMs: 1, readPauseMinMs: 0, readPauseMaxMs: 1, skipRate: 0, maxPerHour: 100, maxPerDay: 100, maxPerMinute: 1000, restMinutes: 0 } });
+  await call('monitor:set', true);
+  sentMessages.length = 0;
+  const original = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'الاوردر في الطريق' } }] }), { status: 200 });
+  client.emit('message', makeMessage(chat, 'الاوردر متأخر ومش راضي'));
+  await waitForLog(/"event":"send\.via"/, 12000);
+  await waitForQueueIdle();
+  global.fetch = original;
+  await call('monitor:set', false);
+  const text = fs.readFileSync(path.join(userData, 'logs', 'app.log'), 'utf8');
+  const line = text.split('\n').filter(row => row.includes('"event":"send.via"')).pop() || '{}';
+  assert.equal(JSON.parse(line).via, 'ui');
+  assert.match(text, /"event":"chat\.opened"/);
+  assert.match(text, /"event":"wa\.composer"/);
 });

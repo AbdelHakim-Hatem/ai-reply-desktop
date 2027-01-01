@@ -198,6 +198,8 @@ const BEHAVIOR_DEFAULTS = {
   restMinutes: 60,
   splitAfterChars: 220,
   staleAfterMinutes: 10,
+  partPauseMinMs: 1500,
+  partPauseMaxMs: 4000,
   disclaimer: 'مفيش طريقة تضمن 100% إن واتساب ما يكتشفش الأتمتة. اللي بنعمله بيقلل الاحتمال، مش بيمنعه.'
 };
 const replyTimes = [];
@@ -251,6 +253,9 @@ function savingsOf(config) { return { ...SAVINGS_DEFAULTS, ...(config?.savings |
 
 function behaviorOf(config) {
   const merged = { ...BEHAVIOR_DEFAULTS, ...(config?.behavior || {}) };
+  // The visible typing is its own switch: the human mode can be on while the
+  // reply still goes out through the fast route, and the other way round.
+  merged.visibleTyping = config?.visibleTyping !== false;
   // One switch decides whether any of this runs. Off means the plain path:
   // no delay, no random skip, no rate limit, no split.
   if (config?.humanMode === false) {
@@ -643,21 +648,98 @@ async function footerSnippet(page) {
   } catch { return ''; }
 }
 
+// WhatsApp ids come in several shapes: groups (@g.us), phone numbers (@c.us,
+// @s.whatsapp.net) and LIDs (@lid), sometimes with a device suffix (:12). The
+// same person can be addressed by phone in one place and by LID in another, so
+// ids are compared on their digits, with the LID/phone pairs the library knows
+// folded in.
+const CHAT_ID_PATTERN = /\d[\d-]*(?::\d+)?@(?:g\.us|c\.us|lid|s\.whatsapp\.net)/;
+const lidAliases = new Map();
+
+function chatIdParts(raw) {
+  const value = String(raw || '');
+  const found = value.match(CHAT_ID_PATTERN);
+  const id = found ? found[0] : value.trim();
+  const at = id.indexOf('@');
+  const local = (at >= 0 ? id.slice(0, at) : id).split(':')[0];
+  const suffix = at >= 0 ? id.slice(at + 1) : '';
+  return { id, digits: local.replace(/\D/g, ''), suffix };
+}
+
+function rememberLidPair(one, two) {
+  const left = chatIdParts(one);
+  const right = chatIdParts(two);
+  if (!left.digits || !right.digits || left.digits === right.digits) return;
+  lidAliases.set(left.digits, right.digits);
+  lidAliases.set(right.digits, left.digits);
+}
+
+function sameChatId(one, two) {
+  const left = chatIdParts(one);
+  const right = chatIdParts(two);
+  if (!left.digits || !right.digits) return false;
+  if (left.digits === right.digits) return true;
+  const forward = lidAliases.get(left.digits);
+  if (forward && forward === right.digits) return true;
+  const backward = lidAliases.get(right.digits);
+  return Boolean(backward && backward === left.digits);
+}
+
+// Ask the library for the LID/phone pair behind a direct chat so both forms of
+// the same conversation compare equal. Groups have no pair.
+async function learnLidPair(id) {
+  const parts = chatIdParts(id);
+  if (!parts.digits || !/^(lid|c\.us|s\.whatsapp\.net)$/.test(parts.suffix)) return;
+  if (!waClient || typeof waClient.getContactLidAndPhone !== 'function') return;
+  try {
+    const pairs = await waClient.getContactLidAndPhone([parts.id]);
+    for (const pair of pairs || []) {
+      if (pair && pair.lid && pair.pn) rememberLidPair(pair.lid, pair.pn);
+    }
+  } catch (error) { await logError('chat.lid', error); }
+}
+
+function chatOpenTimeoutMs() {
+  const override = Number(process.env.AI_REPLY_CHAT_POLL_MS || 0);
+  return override > 0 ? override : 5000;
+}
+
+// Where WhatsApp Web says which conversation is open: the URL hash first, then
+// the id on the conversation pane and its message rows.
 async function activeChatId(page) {
   try {
     return await page.evaluate(() => {
-      const hash = String(location.hash || '').replace(/^#/, '');
-      if (hash.includes('@')) return decodeURIComponent(hash);
-      const row = document.querySelector('#main [data-id]');
-      if (row) {
-        const value = row.getAttribute('data-id') || '';
-        const parts = value.split('_');
-        const last = parts[parts.length - 1] || '';
-        if (last.includes('@')) return last;
+      const pattern = /\d[\d-]*(?::\d+)?@(?:g\.us|c\.us|lid|s\.whatsapp\.net)/;
+      const pick = value => {
+        const match = String(value || '').match(pattern);
+        return match ? match[0] : '';
+      };
+      let hash = String(location.hash || '');
+      try { hash = decodeURIComponent(hash); } catch {}
+      const fromHash = pick(hash);
+      if (fromHash) return fromHash;
+      const nodes = [document.querySelector('#main'), ...document.querySelectorAll('#main [data-id]')].filter(Boolean).slice(0, 60);
+      for (const node of nodes) {
+        const found = node && node.getAttribute ? pick(node.getAttribute('data-id')) : '';
+        if (found) return found;
       }
-      return '';
+      const header = document.querySelector('#main header');
+      return header ? pick(header.getAttribute('data-id')) : '';
     });
   } catch { return ''; }
+}
+
+// The conversation is opened and then polled until the page itself says the
+// right chat is active, instead of deciding from a single read.
+async function waitForActiveChat(page, chatId, timeoutMs = chatOpenTimeoutMs()) {
+  const deadline = Date.now() + timeoutMs;
+  let active = '';
+  for (;;) {
+    active = await activeChatId(page);
+    if (sameChatId(active, chatId)) return { ok: true, active };
+    if (Date.now() >= deadline) return { ok: false, active };
+    await wait(250);
+  }
 }
 
 async function messageVisible(page, messageId) {
@@ -686,14 +768,19 @@ async function scrollToMessage(page, messageId) {
 async function openChatFor(chat) {
   const page = waPage();
   const chatId = String(chat?.id?._serialized || '');
-  if (!page) return { ok: false, reason: 'no-page' };
-  if (!chatId) return { ok: false, reason: 'no-chat-id' };
-  if ((await activeChatId(page)) === chatId) return { ok: true, already: true };
+  const targetId = chatId;
+  if (!page) return { ok: false, reason: 'no-page', targetId, activeId: '' };
+  if (!chatId) return { ok: false, reason: 'no-chat-id', targetId: '', activeId: '' };
+  await learnLidPair(chatId);
+  const before = await activeChatId(page);
+  if (sameChatId(before, chatId)) return { ok: true, already: true, targetId, activeId: before };
+  let active = before;
   try {
     if (typeof chat.open === 'function') {
       await chat.open();
-      await wait(1200);
-      if ((await activeChatId(page)) === chatId) return { ok: true, via: 'chat.open' };
+      const opened = await waitForActiveChat(page, chatId);
+      if (opened.ok) return { ok: true, via: 'chat.open', targetId, activeId: opened.active };
+      active = opened.active || active;
     }
   } catch (error) { await logError('chat.open', error); }
   const name = String(chat.name || '').trim();
@@ -712,13 +799,16 @@ async function openChatFor(chat) {
         row.click();
         return true;
       }, name);
-      await wait(1400);
-      if (clicked && (await activeChatId(page)) === chatId) return { ok: true, via: 'search' };
-      const header = await page.evaluate(() => String(document.querySelector('#main header')?.innerText || '').slice(0, 120));
-      if (clicked && header.includes(name)) return { ok: true, via: 'search-name' };
+      if (!clicked) continue;
+      const landed = await waitForActiveChat(page, chatId);
+      if (landed.ok) return { ok: true, via: 'search', targetId, activeId: landed.active };
+      active = landed.active || active;
+      // Last resort: the page gave no id at all and the header is exactly this chat.
+      const header = await page.evaluate(() => String(document.querySelector('#main header')?.innerText || '').trim().slice(0, 120));
+      if (!active && header && header === name) return { ok: true, via: 'search-name', targetId, activeId: '' };
     } catch (error) { await logError('chat.search', error); }
   }
-  return { ok: false, reason: 'not-opened' };
+  return { ok: false, reason: 'not-opened', targetId, activeId: active };
 }
 
 // Reply-to-message: the quoted chip only appears when the message is answered
@@ -754,10 +844,29 @@ async function typeDraft(chat, message, text, behavior = BEHAVIOR_DEFAULTS) {
   try {
     const opened = await openChatFor(chat);
     if (!opened.ok) {
-      await logEvent('draft.abort', { reason: 'wrong-chat', detail: opened.reason, chat: chat?.name || '' });
+      const target = opened.targetId || String(chat?.id?._serialized || '');
+      const active = opened.activeId || '';
+      // Both ids, exactly as the page reported them, so a mismatch can be read
+      // instead of guessed at.
+      await logEvent('draft.abort', {
+        reason: 'wrong-chat',
+        detail: opened.reason,
+        chat: chat?.name || '',
+        'chat.targetId': target,
+        'chat.activeId': active,
+        targetDigits: chatIdParts(target).digits,
+        activeDigits: chatIdParts(active).digits
+      });
+      await noteAttention({
+        chat: chat?.name || '',
+        chatId: target,
+        body: String(message?.body || ''),
+        reason: 'wrong-chat',
+        error: `target=${target || 'unknown'} active=${active || 'unknown'}`
+      });
       return { ok: false, error: 'مقدرتش أفتح المحادثة الصح، فوقفت من غير ما أكتب في مكان غلط.' };
     }
-    await logEvent('chat.opened', { chat: chat?.name || '', via: opened.via || (opened.already ? 'already-open' : ''), chatId: String(chat?.id?._serialized || '') });
+    await logEvent('chat.opened', { chat: chat?.name || '', via: opened.via || (opened.already ? 'already-open' : ''), chatId: String(chat?.id?._serialized || ''), 'chat.targetId': opened.targetId || '', 'chat.activeId': opened.activeId || '' });
     const messageId = String(message?.id?.id || '');
     if (messageId) await scrollToMessage(page, messageId);
     const quote = await quoteMessage(page, messageId);
@@ -816,40 +925,79 @@ function splitReply(text, limit) {
 // One path for drafts and for auto-send: the chat is opened, the message is
 // quoted, the composer is typed into with real key events, and only then does
 // auto-send press Enter. The library call stays as a logged fallback.
-async function deliverReply(chat, message, text, autoSend, behavior = BEHAVIOR_DEFAULTS) {
-  const composed = await typeDraft(chat, message, text, behavior);
-  if (!composed.ok) return composed;
-  if (!autoSend) return { ...composed, sent: false, via: 'ui' };
-  const page = waPage();
-  await wait(randomBetween(behavior.postTypeMinMs ?? 1000, behavior.postTypeMaxMs ?? 2000));
-  let via = 'ui';
+// The fast route: nothing is typed in the window. The reply goes out through
+// the library and is logged as its own route so the log never implies a
+// visible send that did not happen.
+async function sendFast(chat, message, text) {
   let sentOk = false;
+  const quoted = typeof message?.reply === 'function';
   try {
-    await page.keyboard.press('Enter');
-    await wait(1200);
-    const left = await page.evaluate(() => {
-      const box = document.querySelector('footer div[contenteditable="true"][data-lexical-editor="true"], footer div[contenteditable="true"]');
-      return box ? String(box.innerText || box.textContent || '').trim().length : 0;
-    });
-    sentOk = left === 0;
-    if (!sentOk) throw new Error('الكومبوزر لسه فيه نص بعد Enter');
-  } catch (error) {
-    await logError('send.ui', error);
-  }
-  if (!sentOk) {
-    via = 'api-fallback';
-    try {
-      const sent = typeof message?.reply === 'function' ? await message.reply(text) : await waClient.sendMessage(chat.id._serialized, text);
-      if (sent?.id?.id) sentIds.add(String(sent.id.id));
-      sentOk = true;
-    } catch (error) {
-      await logError('send.api', error);
-    }
-  }
+    const sent = quoted ? await message.reply(text) : await waClient.sendMessage(chat.id._serialized, text);
+    if (sent?.id?.id) sentIds.add(String(sent.id.id));
+    sentOk = true;
+  } catch (error) { await logError('send.fast', error); }
   lastSelfSendAt = Date.now();
-  await logEvent('send.via', { via, quoted: composed.quoted === true, ok: sentOk });
-  if (!sentOk) throw new Error('مقدرتش أبعت الرد من الواجهة ولا من الـAPI.');
-  return { ok: true, sent: true, via, quoted: composed.quoted === true };
+  await logEvent('send.via', { via: 'fast', quoted, ok: sentOk });
+  if (!sentOk) throw new Error('مقدرتش أبعت الرد.');
+  return { ok: true, sent: true, via: 'fast', quoted };
+}
+
+async function pressEnterAndVerify(page) {
+  await page.keyboard.press('Enter');
+  await wait(1200);
+  const left = await page.evaluate(() => {
+    const box = document.querySelector('footer div[contenteditable="true"][data-lexical-editor="true"], footer div[contenteditable="true"]');
+    return box ? String(box.innerText || box.textContent || '').trim().length : 0;
+  });
+  return left === 0;
+}
+
+// A reply longer than the split limit goes out in parts, each one typed and
+// sent on its own, with a pause between them. The quote rides on the first part.
+async function deliverReply(chat, message, text, autoSend, behavior = BEHAVIOR_DEFAULTS) {
+  if (autoSend && behavior.visibleTyping === false) return sendFast(chat, message, text);
+  const limit = Number(behavior.splitAfterChars) || 0;
+  const parts = autoSend && limit > 0 ? splitReply(text, limit) : [text];
+  const startedAt = Date.now();
+  const page = waPage();
+  let via = 'ui';
+  let quoted = false;
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    const composed = await typeDraft(chat, index === 0 ? message : null, part, behavior);
+    if (!composed.ok) return composed;
+    quoted = quoted || composed.quoted === true;
+    if (!autoSend) return { ...composed, sent: false, via: 'ui' };
+    await wait(randomBetween(behavior.postTypeMinMs ?? 1000, behavior.postTypeMaxMs ?? 2000));
+    let sentOk = false;
+    try {
+      sentOk = await pressEnterAndVerify(page);
+      if (!sentOk) throw new Error('الكومبوزر لسه فيه نص بعد Enter');
+    } catch (error) {
+      await logError('send.ui', error);
+    }
+    if (!sentOk) {
+      via = 'api-fallback';
+      const rest = parts.slice(index).join('\n');
+      try {
+        const sent = typeof message?.reply === 'function' ? await message.reply(rest) : await waClient.sendMessage(chat.id._serialized, rest);
+        if (sent?.id?.id) sentIds.add(String(sent.id.id));
+        sentOk = true;
+      } catch (error) {
+        await logError('send.api', error);
+      }
+      if (!sentOk) {
+        await logEvent('send.via', { via, quoted, ok: false });
+        throw new Error('مقدرتش أبعت الرد من الواجهة ولا من الـAPI.');
+      }
+      break;
+    }
+    if (index < parts.length - 1) await wait(randomBetween(behavior.partPauseMinMs ?? 1500, behavior.partPauseMaxMs ?? 4000));
+  }
+  if (parts.length > 1) await logEvent('reply.parts', { parts: parts.length, ms: Date.now() - startedAt, via });
+  lastSelfSendAt = Date.now();
+  await logEvent('send.via', { via, quoted, ok: true });
+  return { ok: true, sent: true, via, quoted };
 }
 
 async function handleIncoming(message, origin = 'message') {
@@ -1081,7 +1229,7 @@ ipcMain.handle('monitor:set', async (_event, enabled) => {
   if (!selfLids.size) emit('بدأ الرصد. معرّف LID لسه مش معروف وهيتعلم من أول رسالة تبعتها أو من أول منشن، واللوج بيسجل كل محاولة.');
   emit(`بدأ الرصد على ${config.selectedGroups.length} مجموعة.`);
   const behavior = behaviorOf(config);
-  await logEvent('wa.behavior', { ...behavior, humanMode: behavior.humanMode });
+  await logEvent('wa.behavior', { ...behavior, humanMode: behavior.humanMode, visibleTyping: behavior.visibleTyping !== false });
   await logEvent('monitor.start', { groups: config.selectedGroups, groupIds: config.selectedGroupIds || [], provider: config.provider, model: config.model, autoSend: config.autoSend === true, wid: waInfo().wid, lid: waInfo().lid, selfLids: [...selfLids], phone: normalizeDigits(config.phone), selfName: config.selfName || '' });
   return { active: true };
 });
@@ -1091,3 +1239,6 @@ app.whenReady().then(() => {
   createWindow();
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+
+// Exported for the tests that check the chat-id matching rules.
+module.exports = { sameChatId, chatIdParts, rememberLidPair };

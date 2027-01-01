@@ -95,3 +95,21 @@ test('the free knowledge text answers a price question on its own', () => {
   assert.equal(unknown, null);
   assert.equal(lib.buildPlan({ instructions, message: 'بكام التوصيل للأسكندرية؟', knowledge }).fallback, lib.FALLBACK_TEXT);
 });
+
+test('a preposition stuck to the number is not part of the service name', () => {
+  assert.equal(lib.cleanService('خدمة المطبخ ب'), 'خدمة المطبخ');
+  assert.equal(lib.cleanService('خدمة المطبخ بـ'), 'خدمة المطبخ');
+  assert.equal(lib.cleanService('خدمة المطبخ :'), 'خدمة المطبخ');
+  assert.equal(lib.cleanService('الشحن -'), 'الشحن');
+  assert.equal(lib.cleanService('الطلب'), 'الطلب', 'a letter inside the word is not touched');
+  const rows = lib.parseKnowledge('خدمة المطبخ ب500\nالشحن - 50 جنيه');
+  assert.equal(rows[0].service, 'خدمة المطبخ');
+  assert.equal(rows[0].price, '500');
+  assert.equal(rows[1].service, 'الشحن');
+  assert.equal(lib.matchKnowledge('خدمة المطبخ ب500', 'بكام خدمة المطبخ؟').service, 'خدمة المطبخ');
+  const instructions = lib.defaultInstructions();
+  instructions.facts = [];
+  const direct = lib.directAnswer(instructions, 'بكام خدمة المطبخ؟', 'price', 'خدمة المطبخ ب500');
+  assert.equal(direct.service, 'خدمة المطبخ');
+  assert.equal(direct.price, '500');
+});

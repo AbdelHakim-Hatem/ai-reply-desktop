@@ -202,6 +202,23 @@ function decideFallback(instructions, message, intent, knowledge = '') {
 // record: the service on the left of a separator, the rest as written.
 const KNOWLEDGE_SEPARATORS = [/\s+بـ\s+/, /\s*[:=]\s*/, /\s+ب\s+/, /\s+—\s+/, /\s+-\s+/];
 
+// A line like "خدمة المطبخ ب500" leaves the preposition stuck to the service
+// when there is no space before the number, so the tail is cleaned before the
+// name is used or matched.
+const SERVICE_TAIL = /[\s:،,.;\-–—=]+$/;
+const DANGLING_PREPOSITION = /(^|\s)(ب|بـ|ل|لـ|من|بسعر|سعر|بقيمة)$/;
+
+function cleanService(value) {
+  let text = String(value || '').trim();
+  for (let pass = 0; pass < 4; pass += 1) {
+    const before = text;
+    text = text.replace(SERVICE_TAIL, '');
+    text = text.replace(DANGLING_PREPOSITION, '').trim();
+    if (text === before) break;
+  }
+  return text.trim();
+}
+
 function parseKnowledge(knowledge) {
   return String(knowledge || '')
     .split(/\r?\n/)
@@ -224,7 +241,7 @@ function parseKnowledge(knowledge) {
         else service = line;
       }
       const priceMatch = detail.match(/(\d[\d.,]*\s*(?:جنيه|ج\.?م?|EGP|ريال|دولار)?)/i) || detail.match(/(\d[\d.,]*)/);
-      return { service, detail, price: priceMatch ? priceMatch[1].trim() : '', raw: line };
+      return { service: cleanService(service), detail, price: priceMatch ? priceMatch[1].trim() : '', raw: line };
     })
     .filter(item => item.service);
 }
@@ -338,6 +355,7 @@ module.exports = {
   questionKey,
   directAnswer,
   parseKnowledge,
+  cleanService,
   matchKnowledge,
   normalizeArabic,
   tokens,

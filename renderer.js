@@ -79,6 +79,7 @@ function collectConfig() {
     blocked: $('blocked').value,
     autoSend: $('autoSend').checked,
     humanMode: $('humanMode').checked,
+    visibleTyping: $('visibleTyping').checked,
     savings: {
       directFact: $('saveDirectFact').checked,
       trivialSkip: $('saveTrivial').checked,
@@ -162,6 +163,7 @@ function renderBehavior(current) {
   $('contextMessages').value = current.contextMessages ?? 4;
   $('cacheMinutes').value = current.cacheMinutes ?? 60;
   $('humanMode').checked = current.humanMode !== false;
+  $('visibleTyping').checked = current.visibleTyping !== false;
   $('delayMin').value = Math.round((behavior.replyDelayMinMs ?? 5000) / 1000);
   $('delayMax').value = Math.round((behavior.replyDelayMaxMs ?? 25000) / 1000);
   $('skipRate').value = Math.round((behavior.skipRate ?? 0.12) * 100);
@@ -173,7 +175,7 @@ function renderBehavior(current) {
 }
 
 $('behaviorReset').addEventListener('click', async () => {
-  const fresh = { humanMode: true, savings: { directFact: true, trivialSkip: true, cacheHit: true, ruleIntent: true, shortContext: true }, behavior: {}, contextMessages: 4, cacheMinutes: 60 };
+  const fresh = { humanMode: true, visibleTyping: true, savings: { directFact: true, trivialSkip: true, cacheHit: true, ruleIntent: true, shortContext: true }, behavior: {}, contextMessages: 4, cacheMinutes: 60 };
   config = { ...config, ...fresh };
   renderBehavior(config);
   try { await window.desktop.save(config); setStatus('saveStatus', 'رجعت الأرقام الافتراضية واتحفظت.'); } catch (error) { setStatus('saveStatus', `تعذر الحفظ: ${error.message}`); }

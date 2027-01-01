@@ -192,6 +192,11 @@
             <span>تفعيل الوضع البشري</span>
           </label>
           <p class="muted">بيقلل احتمال إن واتساب يشوف السلوك آلي، بس مش بيمنعه. لو قافله، الردود بتتنفذ على طول من غير أي تأخير أو تمويه.</p>
+          <label class="switch-row">
+            <input id="visibleTyping" type="checkbox" checked />
+            <span>الكتابة المرئية (يفتح الشات ويكتب حرف حرف)</span>
+          </label>
+          <p class="muted">لو قافله، الرد بيتبعت على طول من غير ما يفتح الشات ولا يكتب قدامك، واللوج بيسجل <code>send.via: fast</code>. الخيار ده لوحده، مش تابع للوضع البشري.</p>
           <div class="field-grid">
             <label class="field"><span>تأخير البدء — أدنى (ثانية)</span><input id="delayMin" type="number" min="0" max="600" /></label>
             <label class="field"><span>تأخير البدء — أقصى (ثانية)</span><input id="delayMax" type="number" min="0" max="900" /></label>
